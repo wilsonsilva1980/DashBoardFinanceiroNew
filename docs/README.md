@@ -13,6 +13,7 @@ Registros de trabalho no repositório (pt-BR). Cada arquivo é autocontido; os l
 | [`sessao-2026-11-16-push-develop-autenticacao-git.md`](./sessao-2026-11-16-push-develop-autenticacao-git.md) | Registro de sessão | 2026-11-16 | Push da branch `develop`, configuração permanente de credenciais Git (PAT) e erro de escopo `workflow` |
 | [`documentacao-tecnica-projeto.md`](./documentacao-tecnica-projeto.md) | Referência técnica | 2026-11-18 | Arquitetura, execução local, segurança, persistência, importação e validação |
 | [`manual-usuario-financeiro.md`](./manual-usuario-financeiro.md) | Manual de usuário | 2026-11-18 | Primeiro acesso, navegação, cadastros, operações financeiras e importação |
+| [`analise-proposta-adicao-sdb1-btrfs.md`](./analise-proposta-adicao-sdb1-btrfs.md) | Análise / proposta | 2026-12-01 | Diagnóstico do Btrfs em 100%, riscos e proposta para adicionar `/dev/sdb1` sem perder dados |
 
 ## Atalhos
 
