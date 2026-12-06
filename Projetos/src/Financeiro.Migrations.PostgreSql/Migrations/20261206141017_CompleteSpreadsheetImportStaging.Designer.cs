@@ -12,7 +12,7 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace Financeiro.Migrations.PostgreSql.Migrations
 {
     [DbContext(typeof(FinanceiroDbContext))]
-    [Migration("20261118194741_CompleteSpreadsheetImportStaging")]
+    [Migration("20261206141017_CompleteSpreadsheetImportStaging")]
     partial class CompleteSpreadsheetImportStaging
     {
         /// <inheritdoc />

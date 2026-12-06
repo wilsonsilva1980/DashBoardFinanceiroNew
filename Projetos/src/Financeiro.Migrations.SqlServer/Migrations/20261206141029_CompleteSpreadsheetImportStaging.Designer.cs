@@ -12,7 +12,7 @@ using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 namespace Financeiro.Migrations.SqlServer.Migrations
 {
     [DbContext(typeof(FinanceiroDbContext))]
-    [Migration("20261118194822_CompleteSpreadsheetImportStaging")]
+    [Migration("20261206141029_CompleteSpreadsheetImportStaging")]
     partial class CompleteSpreadsheetImportStaging
     {
         /// <inheritdoc />
