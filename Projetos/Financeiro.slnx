@@ -14,6 +14,7 @@
     <Project Path="tests/Financeiro.Architecture.Tests/Financeiro.Architecture.Tests.csproj" />
     <Project Path="tests/Financeiro.Domain.Tests/Financeiro.Domain.Tests.csproj" />
     <Project Path="tests/Financeiro.Infrastructure.IntegrationTests/Financeiro.Infrastructure.IntegrationTests.csproj" />
+    <Project Path="tests/Financeiro.Logging.IntegrationTests/Financeiro.Logging.IntegrationTests.csproj" />
     <Project Path="tests/Financeiro.Migrations.Tests/Financeiro.Migrations.Tests.csproj" />
   </Folder>
 </Solution>

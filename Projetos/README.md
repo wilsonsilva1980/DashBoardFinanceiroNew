@@ -42,11 +42,48 @@ O frontend encaminha `/api` para a API local. Saúde da API: `/health`. A rota `
 
 O backend já oferece autenticação, onboarding, seleção de contexto e proteção de acessos. As telas e operações dos módulos financeiros permanecem nas tarefas seguintes.
 
+### MongoDB de logs (opcional)
+
+Os logs técnicos da API podem ser gravados também em um MongoDB local, além do console. O serviço é opcional e convive com o banco relacional ativo: ele não entra na regra de um provider por vez.
+
+1. Em `Projetos/infra/.env`, preencha `MONGO_ROOT_PASSWORD`, `MONGO_LOG_WRITER_PASSWORD` e `MONGO_LOG_READER_PASSWORD` com senhas locais fortes. `MONGO_PORT` (padrão `57017`) e `MONGO_LOG_RETENTION_DAYS` (padrão `30`) são opcionais. Sem as senhas, `database.sh mongo` recusa a subida; Postgres e SQL Server continuam subindo sem elas.
+2. Da raiz: `bash Projetos/scripts/dev/database.sh mongo`. O container `financeiro-mongo-1` escuta só em `127.0.0.1:57017`, exige autenticação e guarda os dados no volume `financeiro_mongo-data`.
+3. Na primeira subida de um volume vazio, `infra/mongo/init/01-logging.js` cria o database `financeiro_logs`, a coleção `application_logs` com seus índices e expiração automática, e dois usuários: `financeiro_log_writer`, que só insere, usado pela API, e `financeiro_log_reader`, só leitura. **O script não roda de novo em um volume já inicializado**: mudanças posteriores exigem ajuste manual via `mongosh` ou a recriação explícita do volume, que apaga os logs locais.
+4. Em `Projetos/`, configure a API por User Secrets, nunca em arquivo versionado. Os usuários ficam no database `financeiro_logs`, por isso `authSource=financeiro_logs`:
+
+```bash
+dotnet user-secrets set "ConnectionStrings:MongoLogging" \
+  "mongodb://financeiro_log_writer:<senha>@localhost:57017/financeiro_logs?authSource=financeiro_logs" \
+  --project src/Financeiro.Api
+MongoLogging__Enabled=true dotnet run --project src/Financeiro.Api --launch-profile https
+```
+
+Para consultar os logs, use o usuário de leitura (a senha é pedida no prompt):
+
+```bash
+docker exec -it financeiro-mongo-1 mongosh -u financeiro_log_reader -p --authenticationDatabase financeiro_logs financeiro_logs
+```
+
+Para parar sem perder dados: `docker stop financeiro-mongo-1`. Não use `docker compose down -v` nem `docker volume rm` para trocar de ambiente.
+
+O destino é *best-effort*: se o MongoDB ficar inacessível, as respostas da API não mudam, os eventos não gravados são descartados e contados, e o console mostra linhas `[MongoLogging]` (com intervalo mínimo entre repetições). A gravação volta sozinha quando o MongoDB retorna. Os logs de requisição carregam `correlationId` (o mesmo da auditoria), `request` (método, caminho sem query string, status e `durationMs`) e, depois da autenticação, `scope` com os identificadores de usuário, tenant e espaço.
+
+Medição local em 2026-12-07 (API em Development, PostgreSQL e MongoDB em Docker, 300 requisições sequenciais via `curl` após 20 de aquecimento):
+
+| Endpoint | Destino desligado (p50 / p95) | Destino ligado (p50 / p95) |
+|---|---|---|
+| `GET /health` | 11,18 / 13,96 ms | 8,75 / 11,31 ms |
+| `GET /api/v1/auth/me` (autenticado) | 10,62 / 15,05 ms | 9,72 / 12,63 ms |
+
+A diferença entre as colunas fica dentro do ruído da medição: cada `curl` abre uma nova conexão TLS.
+
 ## Testes da base de infraestrutura
 
 Em `Projetos/`, após o restore, configure `FINANCEIRO_TEST_PROVIDER` (`PostgreSql` ou `SqlServer`) e `FINANCEIRO_TEST_CONNECTION` com a conexão local correspondente. Execute `bash scripts/test/provider.sh`. O teste de conexão exige o container saudável; não é ignorado silenciosamente se a configuração faltar.
 
 A matriz inclui contratos do modelo, migrations incrementais, isolamento, onboarding concorrente, autorização, CSRF e revogação de sessões. Testes adicionais dos módulos financeiros serão acrescentados nas próximas etapas.
+
+Os testes do destino de logs no MongoDB ficam em `tests/Financeiro.Logging.IntegrationTests` e não fazem parte de `provider.sh` nem do filtro `Category!=Database`. Com o perfil `mongo` no ar, defina `FINANCEIRO_TEST_MONGO_CONNECTION` e execute `bash scripts/test/mongo.sh`. O usuário precisa poder criar e apagar databases `financeiro_logs_test_*`: localmente, use o usuário root do container (`mongodb://financeiro_admin:<senha>@localhost:57017/?authSource=admin`), nunca o `financeiro_log_writer`. Cada execução usa um database descartável, apagado ao final. Sem a variável, o script e os testes falham explicitamente.
 
 ## CI e validação de checkout limpo
 

@@ -9,12 +9,14 @@ using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace Financeiro.Api.IntegrationTests;
 
 internal sealed class TestApi(string provider, string connection, DbContextOptions<FinanceiroDbContext> options) : WebApplicationFactory<Program>
 {
     private readonly CaptureException _exceptions = new();
+    public LogCapture Logs { get; } = new();
     public Exception? LastException => _exceptions.Last;
     private sealed class CaptureException : IExceptionHandler
     {
@@ -46,7 +48,8 @@ internal sealed class TestApi(string provider, string connection, DbContextOptio
 
     protected override void ConfigureWebHost(IWebHostBuilder builder) => builder.UseEnvironment("Development")
         .UseSetting("Database:Provider", provider).UseSetting("ConnectionStrings:Financeiro", connection)
-        .ConfigureServices(services => services.Insert(0, ServiceDescriptor.Singleton<IExceptionHandler>(_exceptions)));
+        .ConfigureServices(services => services.Insert(0, ServiceDescriptor.Singleton<IExceptionHandler>(_exceptions)))
+        .ConfigureLogging(logging => logging.AddProvider(Logs));
 
     public HttpClient Browser() => CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false });
 

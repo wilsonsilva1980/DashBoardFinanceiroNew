@@ -3,13 +3,13 @@ using System.Text.Json.Nodes;
 using Financeiro.Application.Access;
 using Financeiro.Domain.Entities;
 using Financeiro.Infrastructure.Persistence;
+using Financeiro.Infrastructure.Privacy;
 
 namespace Financeiro.Infrastructure.Access;
 
 public sealed class AuditWriter(FinanceiroDbContext db, FinancialScope scope, IRequestActor actor) : IAuditWriter
 {
     private const int MaxChangesLength = 8000;
-    private static readonly string[] SensitiveNames = ["password", "passwd", "token", "cookie", "secret", "credential", "accountnumber", "bankaccountnumber", "agency", "checkdigit"];
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     public void Record(string action, string entity, Guid entityId, object? changes = null,
@@ -57,31 +57,10 @@ public sealed class AuditWriter(FinanceiroDbContext db, FinancialScope scope, IR
             throw new AuditValidationException("Detalhes de auditoria inválidos.");
         }
 
-        Redact(node);
+        SensitiveDataRedactor.Audit.Redact(node);
         var result = node?.ToJsonString(JsonOptions) ?? "{}";
         if (result.Length > MaxChangesLength)
             throw new AuditValidationException("Detalhes de auditoria excederam o tamanho permitido.");
         return result;
     }
-
-    private static void Redact(JsonNode? node)
-    {
-        if (node is JsonObject obj)
-        {
-            foreach (var property in obj.ToArray())
-            {
-                var normalizedName = Normalize(property.Key);
-                if (SensitiveNames.Any(name => normalizedName.Contains(name, StringComparison.OrdinalIgnoreCase)))
-                    obj[property.Key] = "[REDACTED]";
-                else
-                    Redact(property.Value);
-            }
-        }
-        else if (node is JsonArray array)
-        {
-            foreach (var item in array) Redact(item);
-        }
-    }
-
-    private static string Normalize(string value) => new string(value.Where(char.IsLetterOrDigit).ToArray()).ToLowerInvariant();
 }

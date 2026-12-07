@@ -1,8 +1,40 @@
 # Ancoragem arquitetural — Logs da aplicação no MongoDB
 
-> Documento de ancoragem para orientar a implementação futura. **Nada aqui foi implementado.**
+> Documento de ancoragem que orientou a implementação. **Implementado em 2026-12-07** pela change OpenSpec `add-mongodb-application-logging` (etapas 1 a 7 do plano da seção 7); veja a seção "Situação da implementação" logo abaixo. As demais seções preservam a investigação original.
 > Data da investigação: 2026-12-06. Repositório: `DashBoardFinanceiroNew` (branch `develop`).
 > Convenção: seções marcadas **[FATO]** foram verificadas no repositório/ambiente local; seções marcadas **[PROPOSTA]** são decisões arquiteturais sugeridas e dependem de aprovação.
+
+---
+
+## Situação da implementação (2026-12-07)
+
+Branch `feat/add-mongodb-application-logging`. Change: `openspec/changes/add-mongodb-application-logging/` (spec da capacidade `application-logging`).
+
+**Implementado**
+- Infra local (seção 6): perfil `mongo` em `Projetos/infra/compose.yaml`, imagem `mongo:8.0.38` fixada por digest em `images.env`, `infra/mongo/init/01-logging.js`, `database.sh mongo` e chaves `MONGO_*` em `.env.example`.
+- `ILoggerProvider` próprio em `Financeiro.Infrastructure/Logging/` (fila limitada, gravação em lote, retry com backoff, pausa crescente e retomada, drenagem no shutdown, inicializador idempotente de coleção e índices), registrado por `AddMongoApplicationLogging` em `Program.cs` e desligado por padrão.
+- Redação compartilhada com a auditoria em `Financeiro.Infrastructure/Privacy/SensitiveDataRedactor.cs`; o `AuditWriter` mantém o comportamento.
+- Pipeline: validação de `X-Correlation-Id`, evento `RequestCompleted` em `finally` com `durationMs`, e `RequestLogContext` com usuário, tenant e espaço.
+- Testes: unitários em `Financeiro.Infrastructure.IntegrationTests/Logging`, de API em `Financeiro.Api.IntegrationTests`, e com MongoDB real em `tests/Financeiro.Logging.IntegrationTests` (`scripts/test/mongo.sh`).
+
+**Decisões tomadas (dúvidas da seção 8)**
+- 1: opcional, por `MongoLogging:Enabled` (padrão `false`).
+- 2: `mongo:8.0.38` *standalone* no desenvolvimento; produção segue em aberto.
+- 4: o tipo da exceção é sempre gravado; o *stack trace* só em Development e Staging ou com `IncludeStackTrace`; a mensagem da exceção nunca.
+- 6: provider próprio, sem Serilog.
+- 11: o `writer` tem `insert`, `createIndex`, `listIndexes`, `createCollection` e `collMod`, só na coleção de logs.
+- 12: porta `57017` e container `financeiro-mongo-1`.
+
+**Diferenças em relação ao desenho original**
+- O Compose 5.7.1 exige variáveis `:?` mesmo com o perfil inativo. Por isso, as senhas `MONGO_*` usam `:-` no compose e são validadas por `database.sh mongo` e pelo script de init.
+- As opções são validadas no registro, no mesmo padrão de `AddFinancialDatabase`, em vez de `IValidateOptions` com `ValidateOnStart`. A falha continua acontecendo na inicialização.
+- Correções que já existiam antes desta mudança, encontradas pelos testes:
+  - o `X-Correlation-Id` sumia das respostas de erro, porque o `UseExceptionHandler` limpa os cabeçalhos; agora ele é definido em `Response.OnStarting`;
+  - o `traceId` do `ProblemDetails` vinha do `Activity.Id`; agora usa o identificador efetivo.
+
+**Segue em aberto**
+- Dúvidas 3, 5, 7, 8, 9 e 10 da seção 8.
+- Os comandos do EF Core em nível `Information` (com os valores dos parâmetros mascarados como `'?'`) já iam para o console e agora também vão para o MongoDB quando o destino está ligado. Vale considerar `Logging:MongoDB:LogLevel:Microsoft.EntityFrameworkCore = Warning`.
 
 ---
 
@@ -269,10 +301,10 @@ Decisões embutidas:
 ### 6.3 Imagem fixada por digest (`Projetos/infra/images.env`)
 
 ```bash
-MONGO_IMAGE=mongo:8.0@sha256:<digest-verificado>
+MONGO_IMAGE=mongo:8.0.38@sha256:9441accde1ef1963cd2c03f8b375d0e68fd0eec1ee087fb5735a4a688023e4f4
 ```
 
-O digest **não** foi resolvido nesta investigação e não deve ser inventado. Na implementação, obtê-lo com `docker buildx imagetools inspect mongo:8.0` (ou `docker pull mongo:8.0 && docker image inspect --format '{{index .RepoDigests 0}}' mongo:8.0`) e registrar a versão exata, como já é feito para `postgres:17.7` e `mssql/server:2022-CU22`. A versão principal (8.0) depende da confirmação da dúvida 2.
+Resolvido em 2026-12-07 (a tag `8.0` e a `8.0.38` apontam para o mesmo digest). Na investigação original, o digest ainda não tinha sido resolvido. Na implementação, obtê-lo com `docker buildx imagetools inspect mongo:8.0` (ou `docker pull mongo:8.0 && docker image inspect --format '{{index .RepoDigests 0}}' mongo:8.0`) e registrar a versão exata, como já é feito para `postgres:17.7` e `mssql/server:2022-CU22`. A versão principal (8.0) depende da confirmação da dúvida 2.
 
 ### 6.4 Usuários e índices na inicialização (`Projetos/infra/mongo/init/01-logging.js`)
 
