@@ -18,11 +18,15 @@ using Financeiro.Infrastructure.Payments;
 using Financeiro.Infrastructure.Importacao;
 using Financeiro.Api.Security;
 using Financeiro.Infrastructure.Persistence;
+using Financeiro.Infrastructure.Logging;
+using System.Reflection;
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Http.Features;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddFinancialDatabase(builder.Configuration);
+builder.Services.AddMongoApplicationLogging(builder.Configuration, builder.Environment.EnvironmentName, "Financeiro.Api",
+    typeof(Program).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion);
 builder.Services.AddFinancialSecurity(builder.Configuration);
 builder.Services.AddScoped<ICatalogService, CatalogService>();
 builder.Services.AddScoped<IObligationService, ObligationService>();
@@ -36,7 +40,12 @@ builder.Services.AddScoped<ISpreadsheetReader, ClosedXmlSpreadsheetReader>();
 builder.Services.AddScoped<IAccountPositionService, AccountPositionService>();
 builder.Services.AddScoped<IDashboardQueries, DashboardQueries>();
 builder.Services.AddScoped<IAuditQueryService, AuditQueryService>();
-builder.Services.AddProblemDetails();
+// The effective (validated) correlation id is the TraceIdentifier; the framework default would use Activity.Id for traceId.
+builder.Services.AddProblemDetails(options => options.CustomizeProblemDetails = context =>
+{
+    context.ProblemDetails.Extensions["traceId"] = context.HttpContext.TraceIdentifier;
+    context.ProblemDetails.Extensions["correlationId"] = context.HttpContext.TraceIdentifier;
+});
 builder.Services.Configure<FormOptions>(options =>
     options.MultipartBodyLengthLimit = SpreadsheetOptions.DefaultMaxFileBytes);
 builder.Services.AddHealthChecks();
