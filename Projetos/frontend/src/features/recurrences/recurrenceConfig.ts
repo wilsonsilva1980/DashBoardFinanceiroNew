@@ -8,8 +8,6 @@ const civilDate = z.string().transform((value, context) => {
 });
 const requiredDate = civilDate.refine(value => value !== null, 'Informe a data.');
 const optionalDate = civilDate;
-const text = (max: number) => z.string().trim().max(max, `Use até ${max} caracteres.`).transform(value => value || null);
-const requiredText = (max: number) => z.string().trim().min(1, 'Informe o texto.').max(max, `Use até ${max} caracteres.`);
 
 const money = z.string().transform((value, context) => {
   try { return parseMoneyInput(value); } catch (error) { context.addIssue({ code: 'custom', message: error instanceof Error ? error.message : 'Valor inválido.' }); return z.NEVER; }

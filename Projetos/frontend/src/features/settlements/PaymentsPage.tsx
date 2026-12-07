@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { useForm } from 'react-hook-form';
+import { useForm, useWatch } from 'react-hook-form';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useScopeKey } from '../../app/Auth';
 import { useWorkspace } from '../../app/Workspace';
@@ -71,7 +71,7 @@ function PaymentDialog({ onClose }: { onClose(): void }) {
     if (invalid) { setError(invalid); return; }
     save.mutate({ ...parsed.data, idempotencyKey, allocations: lines.map(line => ({ titleId: line.titleId, amount: parseMoneyInput(line.amount) })) });
   };
-  const currencySymbol = String(form.watch('currency') || currency);
+  const currencySymbol = String(useWatch({ control: form.control, name: 'currency' }) || currency);
   return <Dialog title="Novo pagamento" onClose={onClose}>
     {error && <p className="error-banner" role="alert">{error}</p>}
     <form onSubmit={submit}>

@@ -16,18 +16,11 @@ type Values = Record<string, string | boolean>;
 export function FaturasPage() {
   const scope = useScopeKey();
   const { canEdit } = useWorkspace();
-  const client = useQueryClient();
   const [cardId, setCardId] = useState('');
   const [creating, setCreating] = useState(false);
   const [purchaseFor, setPurchaseFor] = useState<CardInvoice | null>(null);
-  const [error, setError] = useState('');
   const cards = useQuery({ queryKey: [...scope, 'lookup', 'cartoes'], queryFn: ({ signal }) => get<Page<CatalogEntry>>(`/api/v1/cartoes?pageSize=100`, signal) });
   const invoices = useQuery({ queryKey: [...scope, 'faturas', cardId], enabled: !!cardId, queryFn: ({ signal }) => get<Page<CardInvoice>>(`/api/v1/faturas?${new URLSearchParams({ cardId, page: '1', pageSize: '100' })}`, signal) });
-  const savePurchase = useMutation({
-    mutationFn: (body: unknown) => request(`/api/v1/faturas/${purchaseFor!.id}/itens`, { method: 'POST', body }),
-    onSuccess: async () => { setError(''); setPurchaseFor(null); await client.invalidateQueries({ queryKey: [...scope, 'faturas'] }); await client.invalidateQueries({ queryKey: [...scope, 'titles'] }); },
-    onError: cause => { setError(cause instanceof Error ? cause.message : 'Não foi possível registrar a compra analítica.'); },
-  });
   const cardOptions = (cards.data?.items ?? []).map(card => ({ value: card.id, label: card.name || 'Cartão' }));
   const cardName = (id: string) => cards.data?.items.find(row => row.id === id)?.name ?? 'Cartão';
   const content = !cardId ? (
@@ -40,7 +33,6 @@ export function FaturasPage() {
   return (
     <section className="workspace-page">
       <div className="page-heading"><div><p className="eyebrow">Faturas e compras analíticas</p><h1>Faturas</h1><p className="muted">A fatura é a fonte única de pagamento; compras vinculadas permanecem analíticas.</p></div>{canEdit ? <button className="primary" onClick={() => setCreating(true)} disabled={!cardId}>Nova fatura</button> : <span className="read-only">Somente leitura</span>}</div>
-      {error && <p className="error-banner" role="alert">{error}</p>}
       <div className="data-card">
         <div className="table-toolbar"><label>Cartão
           <select value={cardId} onChange={event => setCardId(event.target.value)} aria-label="Cartão">

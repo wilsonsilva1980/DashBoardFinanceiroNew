@@ -12,6 +12,7 @@ case "${1:?Usage: check.sh backend|frontend}" in
     ;;
   frontend)
     npm --prefix frontend ci
+    npm --prefix frontend run lint
     npm --prefix frontend run build
     npm --prefix frontend test
     ;;

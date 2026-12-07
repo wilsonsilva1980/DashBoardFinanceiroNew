@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { useScopeKey } from '../../app/Auth';
 import { useWorkspace } from '../../app/Workspace';
 import { get } from '../../shared/api/client';
@@ -53,7 +53,6 @@ function TitleForm({ obligationId, row, onClose }: { obligationId: string; row?:
 
 function PlanningForm({ title, onClose }: { title: PayableTitle; onClose(): void }) {
   const scope = useScopeKey();
-  const client = useQueryClient();
   const entries = useQuery({ queryKey: [...scope, 'planning', title.id], queryFn: ({ signal }) => get<PlanningEntry[]>(`/api/v1/titulos/${title.id}/planejamentos`, signal) });
   const people = useQuery({ queryKey: [...scope, 'lookup', 'pessoas'], queryFn: ({ signal }) => get<Page<CatalogEntry>>('/api/v1/pessoas?pageSize=100', signal) });
   const personName = (id: string) => people.data?.items.find(person => person.id === id)?.name ?? 'Responsável';

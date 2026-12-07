@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { useScopeKey } from '../../app/Auth';
 import { useWorkspace } from '../../app/Workspace';
 import { get, request } from '../../shared/api/client';
@@ -15,23 +15,15 @@ type Values = Record<string, string | boolean>;
 export function RecurrencesPage() {
   const scope = useScopeKey();
   const { canEdit } = useWorkspace();
-  const client = useQueryClient();
   const [params, setParams] = useSearchParams();
   const parsed = Number(params.get('page') || 1);
   const page = Number.isSafeInteger(parsed) && parsed > 0 && parsed <= 1000000 ? parsed : 1;
   const [creating, setCreating] = useState(false);
   const [generating, setGenerating] = useState<Recurrence | null>(null);
-  const [error, setError] = useState('');
   const recurrences = useQuery({ queryKey: [...scope, 'recorrencias', page], queryFn: ({ signal }) => get<Page<Recurrence>>(`/api/v1/recorrencias?${new URLSearchParams({ page: String(page), pageSize: '20' })}`, signal) });
   const obligations = useQuery({ queryKey: [...scope, 'lookup', 'obrigacoes'], queryFn: ({ signal }) => get<Page<Obligation>>('/api/v1/obrigacoes?pageSize=100', signal) });
-  const generate = useMutation({
-    mutationFn: (input: { from: string; to: string }) => request<RecurrenceGenerationResult>(`/api/v1/recorrencias/${generating!.id}/gerar`, { method: 'POST', body: input }),
-    onSuccess: async () => { setError(''); setGenerating(null); await client.invalidateQueries({ queryKey: scope }); },
-    onError: cause => { setError(cause instanceof Error ? cause.message : 'Não foi possível gerar as ocorrências.'); },
-  });
   const obligationName = (id: string) => obligations.data?.items.find(row => row.id === id)?.description ?? 'Não informado';
   return <section className="workspace-page"><div className="page-heading"><div><p className="eyebrow">Obrigações recorrentes</p><h1>Recorrências</h1><p className="muted">Definições de recorrência, geração idempotente de ocorrências e preservação de valores históricos.</p></div>{canEdit ? <button className="primary" onClick={() => setCreating(true)}><span aria-hidden>＋</span> Nova recorrência</button> : <span className="read-only">Somente leitura</span>}</div>
-    {error && <p className="error-banner" role="alert">{error}</p>}
     <div className="data-card">{recurrences.isPending ? <Loading /> : recurrences.isError ? <QueryError retry={() => void recurrences.refetch()} message={recurrences.error.message} /> : !recurrences.data.items.length ? <div className="empty-state"><span className="empty-symbol" aria-hidden>◇</span><h2>Nenhuma recorrência cadastrada</h2><p>Crie uma obrigação recorrente para gerar ocorrências sem duplicar.</p>{canEdit && <button className="secondary" onClick={() => setCreating(true)}>Nova recorrência</button>}</div> : <div className="table-scroll" tabIndex={0} aria-label="Lista de recorrências"><table><thead><tr><th>Obrigação</th><th>Ancora</th><th>Dia nominal</th><th>Vigência</th><th>Situação</th><th className="actions-heading">Ações</th></tr></thead><tbody>{recurrences.data.items.map(row => <tr key={row.id}><td><strong>{obligationName(row.obligationId)}</strong></td><td>{row.anchorDate}</td><td>{String(row.nominalDay)}</td><td>{row.endDate ?? 'Sem fim'}</td><td><span className={`status-badge ${row.active ? 'active' : 'inactive'}`}><span />{row.active ? 'Ativa' : 'Inativa'}</span></td><td><div className="row-actions">{canEdit && <button className="text-button" onClick={() => setGenerating(row)} aria-label={`Gerar ocorrências da recorrência ${row.obligationId}`}>Gerar ocorrências</button>}</div></td></tr>)}</tbody></table></div>}
       {recurrences.data && <Pagination page={page} total={recurrences.data.total} pageSize={20} onPage={next => setParams({ page: String(next) })} />}
     </div>

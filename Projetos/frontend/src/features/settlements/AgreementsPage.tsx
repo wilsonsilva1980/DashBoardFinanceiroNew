@@ -18,18 +18,15 @@ type Values = Record<string, string | boolean>;
 export function AgreementsPage() {
   const scope = useScopeKey();
   const { canEdit } = useWorkspace();
-  const client = useQueryClient();
   const [params, setParams] = useSearchParams();
   const parsed = Number(params.get('page') || 1);
   const page = Number.isSafeInteger(parsed) && parsed > 0 && parsed <= 1000000 ? parsed : 1;
   const [creating, setCreating] = useState(false);
   const [confirming, setConfirming] = useState<Agreement | null>(null);
-  const [error, setError] = useState('');
   const agreements = useQuery({ queryKey: [...scope, 'agreements', page], queryFn: ({ signal }) => get<Page<Agreement>>(`/api/v1/acordos?${new URLSearchParams({ page: String(page), pageSize: '20' })}`, signal) });
   const obligations = useQuery({ queryKey: [...scope, 'lookup', 'obrigacoes'], queryFn: ({ signal }) => get<Page<Obligation>>('/api/v1/obrigacoes?pageSize=100', signal) });
   const description = (id: string) => obligations.data?.items.find(row => row.id === id)?.description ?? 'Obrigação';
   return <section className="workspace-page"><div className="page-heading"><div><p className="eyebrow">Negocie sem duplicar a dívida</p><h1>Acordos</h1><p className="muted">Simule descontos, confirme o acordo e liquide os títulos existentes de uma só vez.</p></div>{canEdit ? <button className="primary" onClick={() => setCreating(true)}><span aria-hidden>＋</span> Novo acordo</button> : <span className="read-only">Somente leitura</span>}</div>
-    {error && <p className="error-banner" role="alert">{error}</p>}
     <div className="data-card">{agreements.isPending ? <Loading /> : agreements.isError ? <QueryError retry={() => void agreements.refetch()} message={agreements.error.message} /> : !agreements.data.items.length ? <div className="empty-state"><span className="empty-symbol" aria-hidden>◇</span><h2>Nenhum acordo registrado</h2><p>Simule um desconto sobre títulos existentes antes de confirmar.</p>{canEdit && <button className="secondary" onClick={() => setCreating(true)}>Novo acordo</button>}</div> : <div className="table-scroll" tabIndex={0} aria-label="Lista de acordos"><table><thead><tr><th>Obrigação</th><th>Proposta</th><th>Validade</th><th>Títulos</th><th>Valor líquido</th><th>Estado</th><th className="actions-heading">Ações</th></tr></thead><tbody>{agreements.data.items.map(row => <tr key={row.id}><td><strong>{description(row.obligationId)}</strong></td><td>{row.proposalDate ? row.proposalDate.split('-').reverse().join('/') : 'Não informada'}</td><td>{row.validUntil ? row.validUntil.split('-').reverse().join('/') : 'Não informada'}</td><td>{row.titles.length}</td><td className="amount">{money(row.proposedAmount)}</td><td><span className={`status-badge ${row.state === 'Confirmed' ? 'active' : ''}`}><span />{agreementStateLabels[row.state] ?? row.state}</span></td><td><div className="row-actions">{canEdit && row.state === 'Draft' && <button className="text-button" onClick={() => setConfirming(row)} aria-label={`Confirmar acordo de ${money(row.proposedAmount)}`}>Confirmar</button>}</div></td></tr>)}</tbody></table></div>}
       {agreements.data && <Pagination page={page} total={agreements.data.total} pageSize={20} onPage={next => setParams({ page: String(next) })} />}
     </div>

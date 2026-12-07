@@ -12,7 +12,9 @@ interface AuthState {
   onboard(body: { tenantName: string; spaceName: string; currency: string; requestKey: string }): Promise<void>;
 }
 const AuthContext = createContext<AuthState | null>(null);
+// eslint-disable-next-line react-refresh/only-export-components -- hook do contexto fica junto do provider
 export const useAuth = () => { const value = useContext(AuthContext); if (!value) throw new Error('AuthProvider ausente.'); return value; };
+// eslint-disable-next-line react-refresh/only-export-components -- hook do contexto fica junto do provider
 export function useScopeKey() {
   const { user } = useAuth();
   if (!user?.tenantId || !user.spaceId) throw new Error('Espaço não selecionado.');

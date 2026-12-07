@@ -40,6 +40,7 @@ Run from the paths noted; scripts assume Bash.
 ### Frontend (from `Projetos/frontend/` or via script in `Projetos/`)
 - Install: `npm ci`
 - Build: `npm run build` (runs `tsc -b && vite build`)
+- Lint: `npm run lint` (ESLint; config in the `tools/eslint-config` npm workspace, which pins its own TypeScript 6.0.3 because typescript-eslint does not support TypeScript 7 yet)
 - Unit tests (Vitest): `npm test`
 - Browser/e2e tests (Playwright): `npm run test:browser`
 - Dev server: `npm run dev`
