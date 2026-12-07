@@ -74,12 +74,18 @@ public sealed record ImportDecisionItem(Guid RowId, ImportDecision Decision, lon
 public sealed record ImportReconciliationEntry(
     Guid Id,
     Guid SourceRecordId,
-    Guid CandidateRecordId,
+    Guid? CandidateRecordId,
     string MatchKind,
     decimal Confidence,
     string Reason,
     string Decision,
-    long Version);
+    long Version,
+    string? TargetEntityType = null,
+    Guid? TargetEntityId = null,
+    IReadOnlyList<ImportDifference>? Differences = null);
+
+/// <summary>One field the spreadsheet proposes to change on an existing entity; values are display text.</summary>
+public sealed record ImportDifference(string Entity, string Field, string? Current, string? Proposed);
 public sealed record ImportReconciliationDecisionInput(string Decision, long Version);
 
 public sealed record ImportPendingSummary(int Errors, int Warnings, int Pending);

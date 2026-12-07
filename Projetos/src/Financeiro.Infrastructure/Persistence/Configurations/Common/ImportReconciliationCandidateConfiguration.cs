@@ -16,6 +16,9 @@ public sealed class ImportReconciliationCandidateConfiguration : IEntityTypeConf
         b.Property(x => x.MatchKind).HasMaxLength(50).IsRequired();
         b.Property(x => x.Confidence).HasPrecision(5, 4);
         b.Property(x => x.Reason).HasMaxLength(1000).IsRequired();
+        b.Property(x => x.TargetEntityType).HasMaxLength(50);
+        b.Property(x => x.DifferencesJson).HasMaxLength(8000);
+        b.HasIndex(x => new { x.ImportBatchId, x.SourceRecordId, x.TargetEntityType, x.TargetEntityId });
         b.HasAlternateKey(x => new { x.TenantId, x.SpaceId, x.Id });
         b.HasOne<FinancialSpace>().WithMany().HasForeignKey(x => new { x.TenantId, x.SpaceId })
             .HasPrincipalKey(x => new { x.TenantId, x.Id }).OnDelete(DeleteBehavior.Restrict);

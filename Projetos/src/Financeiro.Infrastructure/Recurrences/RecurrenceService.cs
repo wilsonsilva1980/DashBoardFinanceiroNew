@@ -33,15 +33,17 @@ public sealed class RecurrenceService(FinanceiroDbContext db, FinancialScope sco
     public async Task<RecurrenceEntry> SaveAsync(Guid? id, RecurrenceInput input, CancellationToken cancellationToken = default)
     {
         await DemandAsync(true, cancellationToken);
-        var entity = id.HasValue ? await db.Recurrences.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id.Value, cancellationToken) : null;
-        if (id.HasValue && entity is not null) CatalogValidation.Version(input.Version, entity.Version);
+        var entity = id.HasValue
+            ? await db.Recurrences.SingleOrDefaultAsync(x => x.Id == id.Value, cancellationToken) ?? throw new CatalogNotFoundException()
+            : null;
+        if (entity is not null) CatalogValidation.Version(input.Version, entity.Version);
         var obligation = await db.Obligations.AsNoTracking().SingleOrDefaultAsync(x => x.Id == input.ObligationId, cancellationToken) ?? throw new CatalogNotFoundException();
         if (input.EndDate is { } endDate && endDate < input.AnchorDate) throw new CatalogValidationException("A data final deve ser posterior ou igual à data de ancoragem.");
         CatalogValidation.Day(input.NominalDay);
 
         if (entity is null)
         {
-            db.Recurrences.Add(new Recurrence
+            entity = new Recurrence
             {
                 TenantId = scope.TenantId!.Value,
                 SpaceId = scope.SpaceId!.Value,
@@ -51,7 +53,8 @@ public sealed class RecurrenceService(FinanceiroDbContext db, FinancialScope sco
                 NominalDay = input.NominalDay,
                 EndDate = input.EndDate,
                 Active = input.Active
-            });
+            };
+            db.Recurrences.Add(entity);
         }
         else
         {
@@ -62,7 +65,7 @@ public sealed class RecurrenceService(FinanceiroDbContext db, FinancialScope sco
             entity.Active = input.Active;
         }
         await db.SaveChangesAsync(cancellationToken);
-        return Entry(await db.Recurrences.AsNoTracking().SingleAsync(x => x.Id == (id ?? entity!.Id), cancellationToken));
+        return Entry(entity);
     }
 
     public async Task<RecurrencePriceEntry> SavePriceAsync(Guid recurrenceId, RecurrencePriceInput input, CancellationToken cancellationToken = default)

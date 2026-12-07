@@ -1472,7 +1472,7 @@ namespace Financeiro.Migrations.PostgreSql.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("id");
 
-                    b.Property<Guid>("CandidateRecordId")
+                    b.Property<Guid?>("CandidateRecordId")
                         .HasColumnType("uuid")
                         .HasColumnName("candidate_record_id");
 
@@ -1494,6 +1494,11 @@ namespace Financeiro.Migrations.PostgreSql.Migrations
                         .HasMaxLength(30)
                         .HasColumnType("character varying(30)")
                         .HasColumnName("decision");
+
+                    b.Property<string>("DifferencesJson")
+                        .HasMaxLength(8000)
+                        .HasColumnType("character varying(8000)")
+                        .HasColumnName("differences_json");
 
                     b.Property<Guid>("ImportBatchId")
                         .HasColumnType("uuid")
@@ -1518,6 +1523,19 @@ namespace Financeiro.Migrations.PostgreSql.Migrations
                     b.Property<Guid>("SpaceId")
                         .HasColumnType("uuid")
                         .HasColumnName("espaco_id");
+
+                    b.Property<Guid?>("TargetEntityId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("target_entity_id");
+
+                    b.Property<string>("TargetEntityType")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
+                        .HasColumnName("target_entity_type");
+
+                    b.Property<long?>("TargetEntityVersion")
+                        .HasColumnType("bigint")
+                        .HasColumnName("target_entity_version");
 
                     b.Property<Guid>("TenantId")
                         .HasColumnType("uuid")
@@ -1547,11 +1565,14 @@ namespace Financeiro.Migrations.PostgreSql.Migrations
 
                     b.HasIndex("TenantId", "SpaceId", "SourceRecordId");
 
+                    b.HasIndex("ImportBatchId", "SourceRecordId", "TargetEntityType", "TargetEntityId")
+                        .HasDatabaseName("IX_import_reconciliation_candidates_import_batch_id_source_re~1");
+
                     b.ToTable("import_reconciliation_candidates", null, t =>
                         {
                             t.HasCheckConstraint("CK_ImportReconciliationCandidate_confidence_amount", "\"confidence\" >= 0");
 
-                            t.HasCheckConstraint("CK_ImportReconciliationCandidate_decision_enum", "\"decision\" IN ('Pending','Linked','Rejected')");
+                            t.HasCheckConstraint("CK_ImportReconciliationCandidate_decision_enum", "\"decision\" IN ('Pending','Linked','Rejected','LinkedWithChanges')");
 
                             t.HasCheckConstraint("CK_ImportReconciliationCandidate_version", "\"version\" > 0");
                         });
@@ -4419,8 +4440,7 @@ namespace Financeiro.Migrations.PostgreSql.Migrations
                         .WithMany()
                         .HasForeignKey("TenantId", "SpaceId", "CandidateRecordId")
                         .HasPrincipalKey("TenantId", "SpaceId", "Id")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.HasOne("Financeiro.Domain.Entities.ImportBatch", null)
                         .WithMany()

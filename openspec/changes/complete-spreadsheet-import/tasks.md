@@ -23,7 +23,7 @@
 
 ## 4. Aplicação financeira e confirmação
 
-- [ ] 4.1 Mapear cada família aprovada para os casos de uso financeiros existentes, com aprovação explícita de mudanças em entidades existentes; verificar criação ou vínculo de obrigações, parcelas, pessoas, categorias, contas, cartões, recorrências e viagens conforme os dados comprovados.
+- [x] 4.1 Mapear cada família aprovada para os casos de uso financeiros existentes, com aprovação explícita de mudanças em entidades existentes; verificar criação ou vínculo de obrigações, parcelas, pessoas, categorias, contas, cartões, recorrências e viagens conforme os dados comprovados.
 - [x] 4.2 Preservar datas e moedas desconhecidas, exigir data para posição bancária e registrar `P`/`Pago` como baixa histórica válida sem pagamento bancário; verificar data de compra, saldo e quitação sem substituições fictícias.
 - [x] 4.3 Validar pendências e erros de todo o lote no servidor e apresentar resumo por resultado e moeda; verificar bloqueio de pendência fora da página e liberação de erro rejeitado ou ignorado.
 - [x] 4.4 Confirmar aprovados, vínculos e auditoria em transação única com proteção contra decisões concorrentes; verificar falha de validação, rollback completo e ausência de sucesso parcial em ambos os providers.
@@ -38,8 +38,8 @@
 
 ## 6. Integração e aceite
 
-- [ ] 6.1 Executar testes de API com autenticação, permissões por espaço, CSRF, concorrência, relatório e cancelamento; verificar rejeição de acesso cruzado e de mutação sem CSRF.
-- [ ] 6.2 Executar homologação integral com fixtures fictícias em bancos descartáveis PostgreSQL e SQL Server; comparar contagens e valores esperados por aba, mês e moeda, reimportação, auditoria e rollback.
+- [x] 6.1 Executar testes de API com autenticação, permissões por espaço, CSRF, concorrência, relatório e cancelamento; verificar rejeição de acesso cruzado e de mutação sem CSRF.
+- [x] 6.2 Executar homologação integral com fixtures fictícias em bancos descartáveis PostgreSQL e SQL Server; comparar contagens e valores esperados por aba, mês e moeda, reimportação, auditoria e rollback.
 - [x] 6.3 Executar build e testes relevantes de backend e frontend, incluindo navegador; verificar que não há regressão nos módulos financeiros e na importação do modelo existente.
 
 ## Workflow follow-up

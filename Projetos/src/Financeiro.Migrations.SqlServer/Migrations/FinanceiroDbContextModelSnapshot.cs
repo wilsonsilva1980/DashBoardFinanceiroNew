@@ -1472,7 +1472,7 @@ namespace Financeiro.Migrations.SqlServer.Migrations
                         .HasColumnType("uniqueidentifier")
                         .HasColumnName("id");
 
-                    b.Property<Guid>("CandidateRecordId")
+                    b.Property<Guid?>("CandidateRecordId")
                         .HasColumnType("uniqueidentifier")
                         .HasColumnName("candidate_record_id");
 
@@ -1494,6 +1494,11 @@ namespace Financeiro.Migrations.SqlServer.Migrations
                         .HasMaxLength(30)
                         .HasColumnType("nvarchar(30)")
                         .HasColumnName("decision");
+
+                    b.Property<string>("DifferencesJson")
+                        .HasMaxLength(8000)
+                        .HasColumnType("nvarchar(max)")
+                        .HasColumnName("differences_json");
 
                     b.Property<Guid>("ImportBatchId")
                         .HasColumnType("uniqueidentifier")
@@ -1519,6 +1524,19 @@ namespace Financeiro.Migrations.SqlServer.Migrations
                         .HasColumnType("uniqueidentifier")
                         .HasColumnName("espaco_id");
 
+                    b.Property<Guid?>("TargetEntityId")
+                        .HasColumnType("uniqueidentifier")
+                        .HasColumnName("target_entity_id");
+
+                    b.Property<string>("TargetEntityType")
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)")
+                        .HasColumnName("target_entity_type");
+
+                    b.Property<long?>("TargetEntityVersion")
+                        .HasColumnType("bigint")
+                        .HasColumnName("target_entity_version");
+
                     b.Property<Guid>("TenantId")
                         .HasColumnType("uniqueidentifier")
                         .HasColumnName("tenant_id");
@@ -1539,7 +1557,8 @@ namespace Financeiro.Migrations.SqlServer.Migrations
                     b.HasIndex("CreatedBy");
 
                     b.HasIndex("ImportBatchId", "SourceRecordId", "CandidateRecordId")
-                        .IsUnique();
+                        .IsUnique()
+                        .HasFilter("[candidate_record_id] IS NOT NULL");
 
                     b.HasIndex("TenantId", "SpaceId", "CandidateRecordId");
 
@@ -1547,11 +1566,13 @@ namespace Financeiro.Migrations.SqlServer.Migrations
 
                     b.HasIndex("TenantId", "SpaceId", "SourceRecordId");
 
+                    b.HasIndex("ImportBatchId", "SourceRecordId", "TargetEntityType", "TargetEntityId");
+
                     b.ToTable("import_reconciliation_candidates", null, t =>
                         {
                             t.HasCheckConstraint("CK_ImportReconciliationCandidate_confidence_amount", "\"confidence\" >= 0");
 
-                            t.HasCheckConstraint("CK_ImportReconciliationCandidate_decision_enum", "\"decision\" IN ('Pending','Linked','Rejected')");
+                            t.HasCheckConstraint("CK_ImportReconciliationCandidate_decision_enum", "\"decision\" IN ('Pending','Linked','Rejected','LinkedWithChanges')");
 
                             t.HasCheckConstraint("CK_ImportReconciliationCandidate_version", "\"version\" > 0");
                         });
@@ -4421,8 +4442,7 @@ namespace Financeiro.Migrations.SqlServer.Migrations
                         .WithMany()
                         .HasForeignKey("TenantId", "SpaceId", "CandidateRecordId")
                         .HasPrincipalKey("TenantId", "SpaceId", "Id")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.HasOne("Financeiro.Domain.Entities.ImportBatch", null)
                         .WithMany()

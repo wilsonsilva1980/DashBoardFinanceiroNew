@@ -106,5 +106,7 @@ export interface ImportRow {
   issues: ImportIssue[];
 }
 export interface ImportPendingSummary { errors: number; warnings: number; pending: number }
-export interface ImportReconciliation { id: string; sourceRecordId: string; candidateRecordId: string; matchKind: string; confidence: number; reason: string; decision: string; version: number }
+export interface ImportDifference { entity: string; field: string; current: string | null; proposed: string | null }
+export type ImportReconciliationDecision = 'Linked' | 'LinkedWithChanges' | 'Rejected';
+export interface ImportReconciliation { id: string; sourceRecordId: string; candidateRecordId: string | null; matchKind: string; confidence: number; reason: string; decision: string; version: number; targetEntityType: string | null; targetEntityId: string | null; differences: ImportDifference[] | null }
 export interface ImportConfirmation { batchId: string; state: ImportState; created: number; reused: number; rejected: number; failed: number }

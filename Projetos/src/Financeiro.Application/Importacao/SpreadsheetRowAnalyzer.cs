@@ -179,12 +179,21 @@ public static class SpreadsheetRowAnalyzer
         if (normalized.Contains("viagem") || normalized.Contains("travel")) return ImportSourceType.Travel;
         if (normalized.Contains("cadastro") || normalized.Contains("catalog") ||
             normalized.Contains("contas") || normalized.Contains("banco") ||
-            normalized.Contains("cartoes") || normalized.Contains("cartao"))
+            normalized.Contains("cartoes") || normalized.Contains("cartao") ||
+            normalized.Contains("pessoa") || normalized.Contains("categoria"))
             return ImportSourceType.Catalog;
         if (normalized.Contains("2027") || normalized.Contains("cenario") || normalized.Contains("scenario"))
             return ImportSourceType.Scenario;
         return ImportSourceType.Annual;
     }
+
+    private static readonly HashSet<string> CatalogHeaders = new(StringComparer.Ordinal)
+    {
+        "nome", "descricao", "item", "banco", "instituicao", "agencia", "conta", "numeroconta", "digito", "tipo",
+        "tipoconta", "moeda", "limite", "chequeespecial", "saldo", "dataposicao", "bandeira", "diavencimento",
+        "diafechamento", "fechamento", "vencimento", "titular", "responsavel", "categoria", "valor", "datacompra",
+        "intervalo", "intervalomeses", "credor", "status"
+    };
 
     private static ImportRecordClass Classify(IReadOnlyList<RawCell> cells)
     {
@@ -192,6 +201,10 @@ public static class SpreadsheetRowAnalyzer
         var headers = cells.Select(cell => SpreadsheetTextNormalizer.NormalizeHeader(cell.Value)).ToHashSet();
         if (headers.Contains("divida") || headers.Contains("datavencimento") ||
                headers.Contains("valortotal") || headers.Contains("pagamento"))
+            return ImportRecordClass.Header;
+        // Catalog, recurrence and travel sheets: a text-only row naming at least two known columns.
+        if (cells.All(cell => cell.ValueKind == RawCellValueKind.Text) &&
+            headers.Count(CatalogHeaders.Contains) >= 2)
             return ImportRecordClass.Header;
         var firstCell = SpreadsheetTextNormalizer.Normalize(cells[0].Value);
         if (firstCell == "subtotal" || firstCell.StartsWith("subtotal", StringComparison.Ordinal))

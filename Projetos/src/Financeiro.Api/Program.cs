@@ -35,6 +35,7 @@ builder.Services.AddScoped<ITravelService, TravelService>();
 builder.Services.AddScoped<IPaymentService, PaymentService>();
 builder.Services.AddScoped<IHistoricalSettlementService, HistoricalSettlementService>();
 builder.Services.AddScoped<IAgreementService, AgreementService>();
+builder.Services.AddScoped<ImportEntityMapper>();
 builder.Services.AddScoped<IImportService, ImportService>();
 builder.Services.AddScoped<ISpreadsheetReader, ClosedXmlSpreadsheetReader>();
 builder.Services.AddScoped<IAccountPositionService, AccountPositionService>();

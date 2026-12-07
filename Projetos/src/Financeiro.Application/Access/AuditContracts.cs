@@ -23,6 +23,10 @@ public static class AuditEventCatalog
         ["obrigacao.excluida"] = "Obrigação excluída",
         ["importacao.analisada"] = "Importação analisada",
         ["importacao.decisao"] = "Decisão de importação registrada",
+        ["importacao.decisao_lote"] = "Decisões de importação registradas em lote",
+        ["importacao.correcao"] = "Correção de importação registrada",
+        ["importacao.correcao_pos_confirmacao"] = "Correção pós-confirmação de importação registrada",
+        ["importacao.reconciliacao"] = "Reconciliação de importação decidida",
         ["importacao.confirmada"] = "Importação confirmada",
         ["importacao.cancelada"] = "Importação cancelada"
     };

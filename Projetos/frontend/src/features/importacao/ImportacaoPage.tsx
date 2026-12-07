@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { get, request, requestUpload } from '../../shared/api/client';
-import type { ImportAnalysisResult, ImportBatch, ImportConfirmation, ImportDecision, ImportPendingSummary, ImportReconciliation, ImportRow } from '../../shared/api/contracts';
+import type { ImportAnalysisResult, ImportBatch, ImportConfirmation, ImportDecision, ImportPendingSummary, ImportReconciliationDecision, ImportReconciliation, ImportRow } from '../../shared/api/contracts';
 import { QueryError, Loading } from '../../shared/ui/QueryStatus';
 import { useScopeKey } from '../../app/Auth';
 
@@ -40,7 +40,7 @@ export function ImportacaoPage() {
     enabled: Boolean(batchId && batch.data && !statesInProgress.has(batch.data.state)),
   });
   const decideReconciliation = useMutation({
-    mutationFn: (input: { candidate: ImportReconciliation; decision: 'Linked' | 'Rejected' }) =>
+    mutationFn: (input: { candidate: ImportReconciliation; decision: ImportReconciliationDecision }) =>
       request<ImportReconciliation>(`/api/v1/importacoes/${batchId}/reconciliacao/${input.candidate.id}`, {
         method: 'POST', body: { decision: input.decision, version: input.candidate.version },
       }),
@@ -136,7 +136,7 @@ export function ImportacaoPage() {
       </div>
       {pending.data && <p className="field-hint">Pendências globais: {pending.data.pending} · erros: {pending.data.errors} · avisos: {pending.data.warnings}</p>}
       {batch.data.statisticsJson !== '{}' && <details className="field-hint"><summary>Resumo do lote</summary><pre>{batch.data.statisticsJson}</pre></details>}
-      {reconciliation.data && reconciliation.data.length > 0 && <div className="field-hint"><strong>Reconciliação</strong>{reconciliation.data.map(candidate => <div key={candidate.id}>{candidate.reason} · {candidate.decision}<button className="text-button" type="button" disabled={candidate.decision !== 'Pending'} onClick={() => decideReconciliation.mutate({ candidate, decision: 'Linked' })}>Vincular</button><button className="text-button" type="button" disabled={candidate.decision !== 'Pending'} onClick={() => decideReconciliation.mutate({ candidate, decision: 'Rejected' })}>Manter separado</button></div>)}</div>}
+      {reconciliation.data && reconciliation.data.length > 0 && <ReconciliationList candidates={reconciliation.data} disabled={decideReconciliation.isPending || batch.data.state === 'Confirmed' || batch.data.state === 'Cancelled'} decide={(candidate, choice) => decideReconciliation.mutate({ candidate, decision: choice })} />}
       {rows.isPending && <Loading />}
       {rows.isError && <QueryError message={rows.error.message} retry={() => void rows.refetch()} />}
       {rows.data && <><div className="table-scroll"><table><caption className="visually-hidden">Registros da importação</caption><thead><tr><th><input type="checkbox" aria-label="Selecionar página" checked={allPageSelected} onChange={event => setSelectedRows(current => { const next = new Map(current); rows.data?.items.forEach(row => event.target.checked ? next.set(row.id, row.version) : next.delete(row.id)); return next; })} /></th><th>Aba</th><th>Linha</th><th>Mês</th><th>Tipo</th><th>Issue</th><th>Decisão</th><th>Ações</th></tr></thead><tbody>
@@ -151,5 +151,38 @@ export function ImportacaoPage() {
       <form onSubmit={event => { event.preventDefault(); const data = new FormData(event.currentTarget); correct.mutate({ fieldName: String(data.get('fieldName') ?? ''), valueJson: String(data.get('valueJson') ?? ''), reason: String(data.get('reason') ?? '') }); }}><label>Campo<input name="fieldName" required /></label><label>Valor corrigido<input name="valueJson" /></label><label>Motivo<textarea name="reason" required /></label><button className="secondary" type="submit" disabled={correct.isPending}>Salvar correção</button></form>
       <div className="dialog-actions"><button className="secondary" type="button" disabled={decide.isPending} onClick={() => decide.mutate({ row: selected, decision: 'Ignored' })}>Ignorar</button><button className="secondary" type="button" disabled={decide.isPending} onClick={() => decide.mutate({ row: selected, decision: 'Rejected' })}>Rejeitar</button><button className="primary" type="button" disabled={decide.isPending} onClick={() => decide.mutate({ row: selected, decision: 'Approved' })}>Aprovar</button></div>
     </div></div>}
+  </section>;
+}
+
+const entityLabels: Record<string, string> = {
+  PayableTitle: 'título', Obligation: 'obrigação', BankAccount: 'conta', CreditCard: 'cartão', TravelItem: 'item de viagem',
+};
+const decisionLabels: Record<string, string> = {
+  Pending: 'Pendente', Linked: 'Vinculado sem alterar', LinkedWithChanges: 'Vinculado com alterações', Rejected: 'Mantido separado',
+};
+
+function ReconciliationList({ candidates, disabled, decide }: {
+  candidates: ImportReconciliation[];
+  disabled: boolean;
+  decide: (candidate: ImportReconciliation, decision: ImportReconciliationDecision) => void;
+}) {
+  return <section className="field-hint" aria-labelledby="import-reconciliation-title">
+    <h2 id="import-reconciliation-title">Reconciliação</h2>
+    <p>{candidates.filter(candidate => candidate.decision === 'Pending').length} pendente(s) de decisão.</p>
+    <ul>{candidates.map(candidate => {
+      const existing = candidate.targetEntityId !== null;
+      const differences = candidate.differences ?? [];
+      return <li key={candidate.id}>
+        <p><strong>{existing ? `Cadastro existente (${entityLabels[candidate.targetEntityType ?? ''] ?? candidate.targetEntityType})` : 'Fontes da planilha'}</strong> · {candidate.reason} · {decisionLabels[candidate.decision] ?? candidate.decision}</p>
+        {differences.length > 0 && <table><caption className="visually-hidden">Diferenças propostas pela planilha</caption><thead><tr><th>Campo</th><th>Atual</th><th>Planilha</th></tr></thead><tbody>
+          {differences.map(difference => <tr key={`${difference.entity}-${difference.field}`}><td>{difference.entity}: {difference.field}</td><td>{difference.current ?? '—'}</td><td>{difference.proposed ?? '—'}</td></tr>)}
+        </tbody></table>}
+        <div className="inline-actions">
+          <button className="secondary" type="button" disabled={disabled || candidate.decision !== 'Pending'} onClick={() => decide(candidate, 'Linked')}>{existing ? 'Vincular sem alterar' : 'Vincular'}</button>
+          {existing && differences.length > 0 && <button className="secondary" type="button" disabled={disabled || candidate.decision !== 'Pending'} onClick={() => decide(candidate, 'LinkedWithChanges')}>Vincular e aplicar alterações</button>}
+          <button className="secondary" type="button" disabled={disabled || candidate.decision !== 'Pending'} onClick={() => decide(candidate, 'Rejected')}>{existing ? 'Criar novo registro' : 'Manter separado'}</button>
+        </div>
+      </li>;
+    })}</ul>
   </section>;
 }

@@ -50,14 +50,26 @@ public sealed class ImportReconciliationCandidate : ScopedEntity
 {
     public Guid ImportBatchId { get; set; }
     public Guid SourceRecordId { get; set; }
-    public Guid CandidateRecordId { get; set; }
+    /// <summary>Other staged record of the same batch; null when the candidate is an existing financial entity.</summary>
+    public Guid? CandidateRecordId { get; set; }
+    /// <summary>Existing financial entity (for example <c>PayableTitle</c> or <c>Obligation</c>) the occurrence may represent.</summary>
+    public string? TargetEntityType { get; set; }
+    public Guid? TargetEntityId { get; set; }
+    /// <summary>Entity version observed when the differences were computed; changes must be re-reviewed if it moves.</summary>
+    public long? TargetEntityVersion { get; set; }
+    /// <summary>Field-level differences proposed by the spreadsheet, shown for an explicit decision.</summary>
+    public string? DifferencesJson { get; set; }
     public string MatchKind { get; set; } = string.Empty;
     public decimal Confidence { get; set; }
     public string Reason { get; set; } = string.Empty;
     public ImportReconciliationDecision Decision { get; set; }
 }
 
-public enum ImportReconciliationDecision { Pending, Linked, Rejected }
+/// <summary>
+/// Linked reuses the existing entity without changing it; LinkedWithChanges also applies the reviewed differences;
+/// Rejected keeps the occurrence separate from the candidate.
+/// </summary>
+public enum ImportReconciliationDecision { Pending, Linked, Rejected, LinkedWithChanges }
 
 public enum ImportSourceType { Annual, Installments, Anticipation, Backup, Catalog, Recurrence, Travel, Scenario }
 public enum ImportRecordClass { Record, Header, Section, Subtotal, Total, Model }

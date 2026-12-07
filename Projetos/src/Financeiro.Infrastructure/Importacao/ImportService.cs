@@ -19,7 +19,8 @@ public sealed class ImportService(
     IRequestActor actor,
     PermissionEvaluator permissions,
     ISpreadsheetReader reader,
-    IAuditWriter auditWriter) : IImportService
+    IAuditWriter auditWriter,
+    ImportEntityMapper mapper) : IImportService
 {
     private const string ParserVersion = "2026.11.2";
 
@@ -45,6 +46,13 @@ public sealed class ImportService(
             batch.CreatedAt)).ToArray(), total, page, pageSize);
     }
 
+    // The scope query filter hides batches of other spaces; report them as not found instead of empty lists.
+    private async Task EnsureBatchAsync(Guid batchId, CancellationToken cancellationToken)
+    {
+        if (!await db.ImportBatches.AnyAsync(x => x.Id == batchId, cancellationToken))
+            throw new CatalogNotFoundException();
+    }
+
     public async Task<ImportBatchEntry> GetAsync(Guid batchId, CancellationToken cancellationToken = default)
     {
         await DemandViewAsync(cancellationToken);
@@ -59,14 +67,20 @@ public sealed class ImportService(
         CancellationToken cancellationToken = default)
     {
         await DemandViewAsync(cancellationToken);
-        return await db.ImportReconciliationCandidates.AsNoTracking()
+        await EnsureBatchAsync(batchId, cancellationToken);
+        var candidates = await db.ImportReconciliationCandidates.AsNoTracking()
             .Where(x => x.ImportBatchId == batchId)
-            .OrderBy(x => x.SourceRecordId).ThenBy(x => x.CandidateRecordId)
-            .Select(x => new ImportReconciliationEntry(
-                x.Id, x.SourceRecordId, x.CandidateRecordId, x.MatchKind,
-                x.Confidence, x.Reason, x.Decision.ToString(), x.Version))
+            .Join(db.ImportSourceRecords.AsNoTracking(), c => c.SourceRecordId, r => r.Id, (c, r) => new { Candidate = c, r.Decision })
+            .Where(x => x.Decision == ImportDecision.Pending || x.Decision == ImportDecision.Approved)
+            .Select(x => x.Candidate)
+            .OrderBy(x => x.SourceRecordId).ThenBy(x => x.CandidateRecordId).ThenBy(x => x.Id)
             .ToArrayAsync(cancellationToken);
+        return candidates.Select(Reconciliation).ToArray();
     }
+
+    private static ImportReconciliationEntry Reconciliation(ImportReconciliationCandidate x) =>
+        new(x.Id, x.SourceRecordId, x.CandidateRecordId, x.MatchKind, x.Confidence, x.Reason, x.Decision.ToString(),
+            x.Version, x.TargetEntityType, x.TargetEntityId, ImportEntityMapper.Differences(x));
 
     public async Task<ImportReconciliationEntry> DecideReconciliationAsync(
         Guid batchId,
@@ -83,6 +97,11 @@ public sealed class ImportService(
             ?? throw new CatalogNotFoundException();
         if (candidate.Version != input.Version)
             throw new RequestConflictException("O vínculo foi alterado. Recarregue a reconciliação.");
+        if (decision == ImportReconciliationDecision.LinkedWithChanges && candidate.TargetEntityId is null)
+            throw new ImportValidationException("Somente vínculos com cadastros existentes aceitam aplicar alterações.");
+        var state = await db.ImportBatches.AsNoTracking().Where(x => x.Id == batchId).Select(x => x.State).SingleAsync(cancellationToken);
+        if (state is ImportState.Confirmed or ImportState.Cancelled)
+            throw new ImportRuleException("O lote não aceita alterações após seu encerramento.");
         candidate.Decision = decision;
         await db.SaveChangesAsync(cancellationToken);
         auditWriter.Record("importacao.reconciliacao", "ImportReconciliationCandidate", candidate.Id, new
@@ -90,9 +109,7 @@ public sealed class ImportService(
             batchId,
             decision = decision.ToString()
         });
-        return new(candidate.Id, candidate.SourceRecordId, candidate.CandidateRecordId,
-            candidate.MatchKind, candidate.Confidence, candidate.Reason,
-            candidate.Decision.ToString(), candidate.Version);
+        return Reconciliation(candidate);
     }
 
     public async Task<ImportAnalysisResult> AnalyzeAsync(
@@ -141,6 +158,7 @@ public sealed class ImportService(
             var duplicateIssues = SpreadsheetIssueDetector.DetectDuplicates(parsedRows);
             issues = issues.Concat(duplicateIssues).Take(options.MaxIssues).ToArray();
 
+            var spaceCurrency = await mapper.SpaceCurrencyAsync(cancellationToken);
             var sourceRecords = new List<ImportSourceRecord>();
             var sourceIssues = new List<ImportIssue>();
             var annotations = new List<ImportAnnotation>();
@@ -153,6 +171,9 @@ public sealed class ImportService(
                 if (parsed.OccurrenceKey.Length > 0 &&
                     duplicateIssues.Any(issue => issue.Message.Contains("ocorrência", StringComparison.OrdinalIgnoreCase)))
                     rowIssues.AddRange(duplicateIssues);
+                if (parsed.Classification == ImportRecordClass.Record)
+                    rowIssues.AddRange(ApplyIssues(parsed.SourceType, parsed.SheetName,
+                        parsed.OriginalValues ?? parsed.Values, parsed.DerivedValues, spaceCurrency, rowIssues));
                 var severity = rowIssues.Count == 0 ? ImportIssueSeverity.Info : rowIssues.Max(x => x.Severity);
                 var firstIssue = rowIssues.FirstOrDefault();
                 var source = new ImportSourceRecord
@@ -219,6 +240,16 @@ public sealed class ImportService(
             db.ImportAnnotations.AddRange(annotations);
             db.ImportReconciliationCandidates.AddRange(BuildReconciliationCandidates(batch, sourceRecords));
             await db.SaveChangesAsync(cancellationToken);
+            await mapper.RefreshCandidatesAsync(batch, sourceRecords, cancellationToken);
+            // Counts only: no file name, cell values or row content in the audit trail.
+            auditWriter.Record("importacao.analisada", "ImportBatch", batch.Id, new
+            {
+                totalRows = parsedRows.Length,
+                eligibleRows = parsedRows.Count(x => x.Classification == ImportRecordClass.Record),
+                errors = issues.Count(x => x.Severity == ImportIssueSeverity.Error),
+                state = batch.State.ToString()
+            });
+            await db.SaveChangesAsync(cancellationToken);
             return new(
                 batch.Id,
                 batch.State,
@@ -243,6 +274,7 @@ public sealed class ImportService(
         CancellationToken cancellationToken = default)
     {
         await DemandViewAsync(cancellationToken);
+        await EnsureBatchAsync(batchId, cancellationToken);
         var offset = filter.Offset();
         var query = db.ImportSourceRecords.AsNoTracking().Where(x => x.ImportBatchId == batchId);
         if (!string.IsNullOrWhiteSpace(filter.SheetName))
@@ -263,6 +295,7 @@ public sealed class ImportService(
     public async Task<ImportPendingSummary> PendingAsync(Guid batchId, CancellationToken cancellationToken = default)
     {
         await DemandViewAsync(cancellationToken);
+        await EnsureBatchAsync(batchId, cancellationToken);
         var rows = await db.ImportSourceRecords.AsNoTracking()
             .Where(x => x.ImportBatchId == batchId && x.Classification == ImportRecordClass.Record)
             .ToArrayAsync(cancellationToken);
@@ -278,6 +311,7 @@ public sealed class ImportService(
         CancellationToken cancellationToken = default)
     {
         await DemandViewAsync(cancellationToken);
+        await EnsureBatchAsync(batchId, cancellationToken);
         var query = db.ImportSourceRecords.AsNoTracking().Where(x => x.ImportBatchId == batchId);
         if (!string.IsNullOrWhiteSpace(filter.SheetName))
             query = query.Where(x => x.SheetName == filter.SheetName);
@@ -372,7 +406,11 @@ public sealed class ImportService(
         auditWriter.Record("importacao.decisao_lote", "ImportBatch", batchId, new { count = rows.Length });
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
-        return await Task.WhenAll(rows.Select(row => ToEntryAsync(row, cancellationToken)));
+        // One DbContext cannot run queries concurrently: build the entries sequentially.
+        var entries = new List<ImportRowEntry>(rows.Length);
+        foreach (var row in rows)
+            entries.Add(await ToEntryAsync(row, cancellationToken));
+        return entries;
     }
 
     public async Task<ImportRowEntry> CorrectAsync(
@@ -404,7 +442,7 @@ public sealed class ImportService(
                 case "valor":
                 case "valororiginal":
                 case "originalamount":
-                    title.OriginalAmount = ParseDecimal(input.ValueJson) ??
+                    title.OriginalAmount = ImportOccurrenceReader.ParseDecimal(input.ValueJson) ??
                         throw new ImportValidationException("O valor corrigido é inválido.");
                     break;
                 default:
@@ -452,7 +490,11 @@ public sealed class ImportService(
             derived,
             row.Month,
             row.OccurrenceKey);
-        var revalidatedIssues = SpreadsheetIssueDetector.Detect(parsed);
+        var detected = SpreadsheetIssueDetector.Detect(parsed);
+        var revalidatedIssues = detected
+            .Concat(ApplyIssues(row.SourceType, row.SheetName, parsed.Values, derived,
+                await mapper.SpaceCurrencyAsync(cancellationToken), detected))
+            .ToArray();
         var primaryIssue = revalidatedIssues.FirstOrDefault();
         row.IssueCode = primaryIssue?.Code;
         row.IssueMessage = primaryIssue?.Message;
@@ -480,6 +522,8 @@ public sealed class ImportService(
             input.Reason
         });
         await db.SaveChangesAsync(cancellationToken);
+        await mapper.RefreshCandidatesAsync(batch, [row], cancellationToken);
+        await db.SaveChangesAsync(cancellationToken);
         return await ToEntryAsync(row, cancellationToken);
     }
 
@@ -489,6 +533,21 @@ public sealed class ImportService(
         CancellationToken cancellationToken = default)
     {
         await DemandAsync(cancellationToken);
+        // Existing entities may have changed since the analysis: refresh the candidates first, so that any new
+        // divergence is persisted as a pending decision instead of being lost with a rolled-back confirmation.
+        var openBatch = await db.ImportBatches.SingleOrDefaultAsync(x => x.Id == batchId, cancellationToken)
+            ?? throw new CatalogNotFoundException();
+        if (openBatch.State is not (ImportState.Confirmed or ImportState.Cancelled))
+        {
+            var approvedRows = await db.ImportSourceRecords
+                .Where(x => x.ImportBatchId == batchId && x.Classification == ImportRecordClass.Record &&
+                    x.Decision == ImportDecision.Approved)
+                .ToArrayAsync(cancellationToken);
+            await mapper.RefreshCandidatesAsync(openBatch, approvedRows, cancellationToken);
+            await db.SaveChangesAsync(cancellationToken);
+        }
+        db.ChangeTracker.Clear();
+
         var strategy = db.Database.CreateExecutionStrategy();
         try
         {
@@ -502,11 +561,6 @@ public sealed class ImportService(
                 if (batch.State is ImportState.Confirmed or ImportState.Cancelled)
                     throw new ImportRuleException("O lote não aceita confirmação neste estado.");
 
-                var rows = await db.ImportSourceRecords
-                    .Where(x => x.ImportBatchId == batchId && x.Decision == ImportDecision.Approved)
-                    .OrderBy(x => x.SourceType == ImportSourceType.Installments ? 0 : 1)
-                    .ThenBy(x => x.SheetName).ThenBy(x => x.RowNumber).ThenBy(x => x.Id)
-                    .ToArrayAsync(cancellationToken);
                 var eligible = await db.ImportSourceRecords
                     .Where(x => x.ImportBatchId == batchId && x.Classification == ImportRecordClass.Record)
                     .ToArrayAsync(cancellationToken);
@@ -514,40 +568,44 @@ public sealed class ImportService(
                     throw new ImportRuleException("Resolva todos os registros elegíveis antes de confirmar.");
                 if (eligible.Any(x => x.Severity == ImportIssueSeverity.Error && x.Decision == ImportDecision.Approved))
                     throw new ImportRuleException("Corrija ou rejeite os registros com erro antes de confirmar.");
+                var approvedIds = eligible.Where(x => x.Decision == ImportDecision.Approved).Select(x => x.Id).ToArray();
                 if (await db.ImportReconciliationCandidates.AnyAsync(
-                    x => x.ImportBatchId == batchId && x.Decision == ImportReconciliationDecision.Pending,
+                    x => x.ImportBatchId == batchId && x.Decision == ImportReconciliationDecision.Pending &&
+                         approvedIds.Contains(x.SourceRecordId),
                     cancellationToken))
                     throw new ImportRuleException("Resolva os vínculos de reconciliação antes de confirmar.");
 
+                // Catalog rows first (people, accounts, cards), then installments, which prevail over annual rows.
+                var rows = eligible
+                    .Where(x => x.Decision == ImportDecision.Approved)
+                    .OrderBy(x => x.SourceType switch
+                    {
+                        ImportSourceType.Catalog => 0,
+                        ImportSourceType.Installments => 1,
+                        ImportSourceType.Annual => 3,
+                        _ => 2
+                    })
+                    .ThenBy(x => x.SheetName, StringComparer.Ordinal).ThenBy(x => x.RowNumber).ThenBy(x => x.Month)
+                    .ThenBy(x => x.Id)
+                    .ToArray();
+                var state = new ImportApplyState(await mapper.SpaceCurrencyAsync(cancellationToken));
                 var created = 0;
                 var reused = 0;
-                var rejected = 0;
-                var failed = 0;
                 foreach (var row in rows)
                 {
-                    try
-                    {
-                        var outcome = await MapApprovedRowAsync(batch, row, cancellationToken);
-                        created += outcome.Created;
-                        reused += outcome.Reused;
-                        rejected += outcome.Rejected;
-                    }
-                    catch
-                    {
-                        failed++;
-                        throw;
-                    }
+                    var outcome = await mapper.ApplyAsync(batch, row, state, cancellationToken);
+                    created += outcome.Created;
+                    reused += outcome.Reused;
                 }
 
+                var rejected = eligible.Count(x => x.Decision is ImportDecision.Rejected or ImportDecision.Ignored);
                 batch.State = ImportState.Confirmed;
                 batch.ConfirmedBy = actor.UserId;
                 batch.ConfirmedAt = DateTimeOffset.UtcNow;
-                var byCurrency = rows
+                var byCurrency = eligible
                     .Select(row => new
                     {
-                        Currency = First(
-                            JsonSerializer.Deserialize<Dictionary<string, string?>>(row.DerivedValuesJson) ?? [],
-                            "moeda", "currency") ?? "UNK",
+                        Currency = ImportEntityMapper.Read(row).ResolveCurrency(state.SpaceCurrency) ?? "UNK",
                         row.Decision
                     })
                     .GroupBy(item => item.Currency, StringComparer.OrdinalIgnoreCase)
@@ -565,7 +623,7 @@ public sealed class ImportService(
                     created,
                     reused,
                     rejected,
-                    failed,
+                    failed = 0,
                     byCurrency
                 });
                 auditWriter.Record("importacao.confirmada", "ImportBatch", batch.Id, new
@@ -573,15 +631,18 @@ public sealed class ImportService(
                     created,
                     reused,
                     rejected,
-                    failed,
+                    failed = 0,
                     approvedRows = rows.Length
                 });
                 await db.SaveChangesAsync(cancellationToken);
                 await transaction.CommitAsync(cancellationToken);
-                return new ImportConfirmationResult(batch.Id, batch.State, created, reused, rejected, failed);
+                return new ImportConfirmationResult(batch.Id, batch.State, created, reused, rejected, 0);
             });
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        // A refused confirmation (pending review, conflict, located rule) keeps the batch open for review;
+        // only unexpected failures mark it as failed. Either way the transaction rolled back every change.
+        catch (Exception exception) when (exception is not (OperationCanceledException or ImportRuleException or
+            ImportValidationException or RequestConflictException or AccessDeniedException or CatalogNotFoundException))
         {
             db.ChangeTracker.Clear();
             var failedBatch = await db.ImportBatches.SingleOrDefaultAsync(x => x.Id == batchId, cancellationToken);
@@ -609,347 +670,19 @@ public sealed class ImportService(
         await db.SaveChangesAsync(cancellationToken);
     }
 
-    private async Task<MapOutcome> MapApprovedRowAsync(
-        ImportBatch batch,
-        ImportSourceRecord row,
-        CancellationToken cancellationToken)
+    private static IEnumerable<SpreadsheetIssue> ApplyIssues(
+        ImportSourceType sourceType,
+        string sheetName,
+        IReadOnlyDictionary<string, string?> values,
+        IReadOnlyDictionary<string, string?> derived,
+        string spaceCurrency,
+        IEnumerable<SpreadsheetIssue> alreadyDetected)
     {
-        var payload = JsonSerializer.Deserialize<StoredRowPayload>(row.RawContentJson) ?? new();
-        var values = payload.Values ?? new Dictionary<string, string?>(StringComparer.Ordinal);
-        var derived = JsonSerializer.Deserialize<Dictionary<string, string?>>(row.DerivedValuesJson)
-            ?? new Dictionary<string, string?>(StringComparer.Ordinal);
-        var description = First(values, "divida", "descricao", "descrição", "credor", "nome", "titulo", "estabelecimento")
-            ?? $"{row.SheetName} linha {row.RowNumber}";
-        var currency = NormalizeCurrency(First(values, "moeda", "currency"));
-        var date = ParseDate(First(derived, "competencia") ?? First(values, "competencia", "mes", "datavencimento"));
-        var purchaseDate = ParseDate(First(values, "datacompra", "data_compra", "purchasedate"));
-        var amount = ParseDecimal(First(derived, "valor_original") ?? First(values, "valortotal", "valorparcela", "valor", "total"));
-        var installment = ParseInt(First(derived, "numero_parcela") ?? First(values, "numeroparcela", "parcela", "nparcela"));
-        var person = await FindPersonAsync(First(derived, "responsavel") ?? First(values, "responsavel", "quem"), cancellationToken);
-        var category = await FindCategoryAsync(First(values, "categoria", "category"), cancellationToken);
-        var occurrenceKey = BuildOccurrenceKey(row, date, installment, description);
-        var forecast = row.SourceType is ImportSourceType.Backup or ImportSourceType.Scenario or ImportSourceType.Anticipation;
-
-        if (row.SourceType == ImportSourceType.Annual)
-        {
-            var linkedCandidate = await db.ImportReconciliationCandidates.AsNoTracking()
-                .Where(x => x.SourceRecordId == row.Id && x.Decision == ImportReconciliationDecision.Linked)
-                .SingleOrDefaultAsync(cancellationToken);
-            if (linkedCandidate is not null)
-            {
-                var targetLink = await db.ImportLinks.SingleOrDefaultAsync(
-                    x => x.SourceRecordId == linkedCandidate.CandidateRecordId &&
-                         x.EntityType == "PayableTitle" &&
-                         x.Role == "effective", cancellationToken);
-                if (targetLink is not null)
-                {
-                    var targetTitle = await db.PayableTitles.SingleAsync(x => x.Id == targetLink.EntityId, cancellationToken);
-                    if (targetTitle.ResponsibleId is null && person is not null)
-                        targetTitle.ResponsibleId = person.Id;
-                    if (!await db.ImportLinks.AnyAsync(x =>
-                            x.ImportBatchId == batch.Id && x.SourceRecordId == row.Id &&
-                            x.EntityId == targetTitle.Id, cancellationToken))
-                        db.ImportLinks.Add(new ImportLink
-                        {
-                            TenantId = batch.TenantId,
-                            SpaceId = batch.SpaceId,
-                            CreatedBy = actor.UserId,
-                            ImportBatchId = batch.Id,
-                            SourceRecordId = row.Id,
-                            EntityType = "PayableTitle",
-                            EntityId = targetTitle.Id,
-                            Role = "annual-complement",
-                            OccurrenceKey = occurrenceKey
-                        });
-                    row.PrevailingSource = "installments";
-                    await db.SaveChangesAsync(cancellationToken);
-                    return new(0, 1, 0);
-                }
-            }
-        }
-
-        if (row.SourceType == ImportSourceType.Travel)
-            return await MapTravelAsync(batch, row, description, currency, amount, purchaseDate ?? date, category?.Id, person?.Id, occurrenceKey, cancellationToken);
-
-        var obligation = await db.Obligations.SingleOrDefaultAsync(x =>
-            x.Description == description && x.Currency == currency && x.Kind == (installment.HasValue ? "Installment" : "Single"), cancellationToken);
-        var obligationCreated = obligation is null;
-        obligation ??= New<Obligation>();
-        obligation.CategoryId = category?.Id;
-        obligation.ResponsibleId = person?.Id;
-        obligation.Description = description.Trim();
-        obligation.Creditor = First(values, "credor");
-        obligation.Kind = installment.HasValue ? "Installment" : "Single";
-        obligation.PurchaseDate = purchaseDate;
-        obligation.PurchaseDateContext = purchaseDate is null
-            ? First(values, "datacompra", "data_compra", "competencia", "mes")
-            : null;
-        obligation.DueDay = ParseDay(First(values, "datavencimento", "diavencimento")) ?? date?.Day;
-        obligation.InstallmentCount = ParseInt(First(values, "quantidadeparcelas", "parcelas"));
-        obligation.Currency = currency;
-        obligation.Active = true;
-        if (obligationCreated) db.Obligations.Add(obligation);
-        await db.SaveChangesAsync(cancellationToken);
-
-        if (row.SourceType == ImportSourceType.Recurrence &&
-            !await db.Recurrences.AnyAsync(x => x.ObligationId == obligation.Id, cancellationToken))
-        {
-            var recurrence = New<Recurrence>();
-            recurrence.ObligationId = obligation.Id;
-            recurrence.AnchorDate = purchaseDate ?? date;
-            recurrence.NominalDay = (purchaseDate ?? date)?.Day ?? 1;
-            recurrence.Active = true;
-            db.Recurrences.Add(recurrence);
-            await db.SaveChangesAsync(cancellationToken);
-            if (amount is decimal recurrenceAmount)
-                db.RecurrencePrices.Add(new RecurrencePrice
-                {
-                    TenantId = batch.TenantId,
-                    SpaceId = batch.SpaceId,
-                    CreatedBy = actor.UserId,
-                    RecurrenceId = recurrence.Id,
-                    StartDate = purchaseDate ?? date ?? DateOnly.FromDateTime(DateTime.UtcNow),
-                    CycleAmount = recurrenceAmount,
-                    Currency = currency,
-                    IntervalMonths = Math.Max(ParseInt(First(values, "intervalo", "meses")) ?? 1, 1)
-                });
-        }
-
-        var title = await db.PayableTitles.SingleOrDefaultAsync(x =>
-            x.ObligationId == obligation.Id && x.OccurrenceKey == occurrenceKey, cancellationToken);
-        if (title is null && date is DateOnly sourceDate)
-        {
-            title = await db.PayableTitles
-                .Where(x => x.ObligationId == obligation.Id && x.Period == sourceDate)
-                .Where(x => row.SourceType == ImportSourceType.Annual
-                    ? x.InstallmentNumber == null
-                    : installment.HasValue && x.InstallmentNumber == installment)
-                .OrderBy(x => x.Id)
-                .FirstOrDefaultAsync(cancellationToken);
-        }
-        var titleCreated = title is null;
-        title ??= New<PayableTitle>();
-        title.ObligationId = obligation.Id;
-        title.ResponsibleId = person?.Id ?? title.ResponsibleId;
-        title.Period = date ?? title.Period;
-        title.DueDate = date ?? title.DueDate;
-        title.InstallmentNumber = installment ?? title.InstallmentNumber;
-        title.CardId = await FindCardIdAsync(First(values, "cartao", "card"), cancellationToken) ?? title.CardId;
-        title.OccurrenceKey = occurrenceKey;
-        title.OriginalAmount = amount ?? title.OriginalAmount;
-        if (forecast)
-            title.State = TitleState.Forecast;
-        else if (titleCreated || title.State == TitleState.Forecast)
-            title.State = TitleState.Effective;
-        if (titleCreated) db.PayableTitles.Add(title);
-        await db.SaveChangesAsync(cancellationToken);
-
-        if (!await db.ImportLinks.AnyAsync(x => x.ImportBatchId == batch.Id && x.SourceRecordId == row.Id, cancellationToken))
-            db.ImportLinks.Add(new ImportLink
-            {
-                TenantId = batch.TenantId,
-                SpaceId = batch.SpaceId,
-                CreatedBy = actor.UserId,
-                ImportBatchId = batch.Id,
-                SourceRecordId = row.Id,
-                EntityType = "PayableTitle",
-                EntityId = title.Id,
-                Role = forecast ? "forecast" : "effective",
-                OccurrenceKey = occurrenceKey
-            });
-
-        var status = First(derived, "status_origem") ?? First(values, "status", "pagamento", "pago");
-        if (!forecast && IsPaid(status) && !await db.HistoricalSettlements.AnyAsync(x =>
-                x.TitleId == title.Id && x.PreviousReference == occurrenceKey, cancellationToken))
-        {
-            db.HistoricalSettlements.Add(new HistoricalSettlement
-            {
-                TenantId = batch.TenantId,
-                SpaceId = batch.SpaceId,
-                CreatedBy = actor.UserId,
-                TitleId = title.Id,
-                ApprovedBy = actor.UserId ?? throw new AccessDeniedException("Usuário autenticado obrigatório."),
-                Amount = amount ?? 0m,
-                Justification = "Marcador de pagamento importado; data e meio de pagamento permanecem desconhecidos.",
-                PreviousReference = occurrenceKey,
-                SourceStatus = status
-            });
-        }
-
-        if (person is not null && amount is decimal planningAmount &&
-            !await db.PlanningEntrys.AnyAsync(x => x.TitleId == title.Id && x.PersonId == person.Id, cancellationToken))
-            db.PlanningEntrys.Add(new PlanningEntry
-            {
-                TenantId = batch.TenantId,
-                SpaceId = batch.SpaceId,
-                CreatedBy = actor.UserId,
-                TitleId = title.Id,
-                PersonId = person.Id,
-                Amount = planningAmount
-            });
-
-        var account = await FindAccountAsync(First(values, "conta", "account", "banco"), cancellationToken);
-        var accountBalance = ParseDecimal(First(values, "saldo", "saldoatual", "balance"));
-        var positionDate = ParseDate(First(values, "dataposicao", "data_posicao"));
-        if (account is not null && accountBalance is decimal balance && positionDate is DateOnly observedDate &&
-            !await db.AccountPositions.AnyAsync(x => x.AccountId == account.Id &&
-                x.PositionDate == observedDate, cancellationToken))
-            db.AccountPositions.Add(new AccountPosition
-            {
-                TenantId = batch.TenantId,
-                SpaceId = batch.SpaceId,
-                CreatedBy = actor.UserId,
-                AccountId = account.Id,
-                PositionDate = observedDate,
-                Balance = balance
-            });
-
-        row.PrevailingSource = forecast
-            ? "forecast"
-            : row.SourceType == ImportSourceType.Annual ? "installments-or-annual" : row.SourceType.ToString();
-        row.IssueCode ??= forecast ? "FORECAST_SOURCE" : null;
-        await db.SaveChangesAsync(cancellationToken);
-        return new(obligationCreated || titleCreated ? 1 : 0, obligationCreated || titleCreated ? 0 : 1, 0);
+        var codes = alreadyDetected.Select(x => x.Code).ToHashSet(StringComparer.Ordinal);
+        return ImportOccurrenceReader.Validate(
+                ImportOccurrenceReader.Read(sourceType, sheetName, values, derived), spaceCurrency)
+            .Where(issue => codes.Add(issue.Code));
     }
-
-    private async Task<MapOutcome> MapTravelAsync(
-        ImportBatch batch,
-        ImportSourceRecord row,
-        string description,
-        string currency,
-        decimal? amount,
-        DateOnly? date,
-        Guid? categoryId,
-        Guid? responsibleId,
-        string occurrenceKey,
-        CancellationToken cancellationToken)
-    {
-        var budget = await db.TravelBudgets.SingleOrDefaultAsync(x => x.Name == row.SheetName, cancellationToken);
-        if (budget is null)
-        {
-            budget = New<TravelBudget>();
-            budget.Name = row.SheetName;
-            budget.StartDate = date;
-            db.TravelBudgets.Add(budget);
-        }
-        await db.SaveChangesAsync(cancellationToken);
-        var item = await db.TravelItems.SingleOrDefaultAsync(x =>
-            x.TravelId == budget.Id && x.Description == description, cancellationToken);
-        var created = item is null;
-        item ??= New<TravelItem>();
-        item.TravelId = budget.Id;
-        item.CategoryId = categoryId;
-        item.ResponsibleId = responsibleId;
-        item.Description = description;
-        item.State = row.SourceType is ImportSourceType.Scenario or ImportSourceType.Anticipation ? "Forecast" : "Budget";
-        item.Currency = currency == "UNK" ? null : currency;
-        item.BaseAmount = amount;
-        if (created) db.TravelItems.Add(item);
-        await db.SaveChangesAsync(cancellationToken);
-        if (!await db.ImportLinks.AnyAsync(x => x.ImportBatchId == batch.Id && x.SourceRecordId == row.Id, cancellationToken))
-            db.ImportLinks.Add(new ImportLink
-            {
-                TenantId = batch.TenantId,
-                SpaceId = batch.SpaceId,
-                CreatedBy = actor.UserId,
-                ImportBatchId = batch.Id,
-                SourceRecordId = row.Id,
-                EntityType = "TravelItem",
-                EntityId = item.Id,
-                Role = item.State == "Forecast" ? "forecast" : "effective",
-                OccurrenceKey = occurrenceKey
-            });
-        await db.SaveChangesAsync(cancellationToken);
-        return new(created ? 1 : 0, created ? 0 : 1, 0);
-    }
-
-    private async Task<Person?> FindPersonAsync(string? name, CancellationToken cancellationToken) =>
-        string.IsNullOrWhiteSpace(name) ? null : await db.Persons.SingleOrDefaultAsync(x => x.Name == name.Trim(), cancellationToken);
-
-    private async Task<Category?> FindCategoryAsync(string? name, CancellationToken cancellationToken) =>
-        string.IsNullOrWhiteSpace(name) ? null : await db.Categorys.SingleOrDefaultAsync(x => x.Name == name.Trim(), cancellationToken);
-
-    private async Task<Guid?> FindCardIdAsync(string? name, CancellationToken cancellationToken)
-    {
-        if (string.IsNullOrWhiteSpace(name)) return null;
-        return (await db.CreditCards.SingleOrDefaultAsync(x => x.Name == name.Trim(), cancellationToken))?.Id;
-    }
-
-    private async Task<BankAccount?> FindAccountAsync(string? name, CancellationToken cancellationToken)
-    {
-        if (string.IsNullOrWhiteSpace(name)) return null;
-        return await db.BankAccounts.SingleOrDefaultAsync(x =>
-            x.Number == name.Trim() || x.Type == name.Trim(), cancellationToken);
-    }
-
-    private T New<T>() where T : ScopedEntity, new() => new()
-    {
-        TenantId = scope.TenantId!.Value,
-        SpaceId = scope.SpaceId!.Value,
-        CreatedBy = actor.UserId
-    };
-
-    private static string BuildOccurrenceKey(ImportSourceRecord row, DateOnly? date, int? installment, string description) =>
-        $"{row.SourceType}:{date:yyyy-MM-dd}:{installment}:{SpreadsheetTextNormalizer.Normalize(description)}";
-
-    private static string? First(IReadOnlyDictionary<string, string?> values, params string[] keys) =>
-        keys.Select(key => values.TryGetValue(key, out var value) ? value : null)
-            .FirstOrDefault(value => !string.IsNullOrWhiteSpace(value))?.Trim();
-
-    private static string NormalizeCurrency(string? value)
-    {
-        if (string.IsNullOrWhiteSpace(value)) return "UNK";
-        var normalized = SpreadsheetTextNormalizer.Normalize(value);
-        return normalized switch
-        {
-            "real" or "brl" or "r$" => "BRL",
-            "dolar" or "usd" or "$" => "USD",
-            "peso" or "clp" => "CLP",
-            _ when normalized.Length == 3 => normalized.ToUpperInvariant(),
-            _ => "UNK"
-        };
-    }
-
-    private static decimal? ParseDecimal(string? value)
-    {
-        if (string.IsNullOrWhiteSpace(value)) return null;
-        if (decimal.TryParse(value, NumberStyles.Any, CultureInfo.GetCultureInfo("pt-BR"), out var pt)) return pt;
-        return decimal.TryParse(value, NumberStyles.Any, CultureInfo.InvariantCulture, out var invariant) ? invariant : null;
-    }
-
-    private static int? ParseInt(string? value) =>
-        int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) ? parsed : null;
-
-    private static int? ParseDay(string? value)
-    {
-        if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var day) &&
-            day is >= 1 and <= 31)
-            return day;
-        return null;
-    }
-
-    private static DateOnly? ParseDate(string? value)
-    {
-        if (string.IsNullOrWhiteSpace(value)) return null;
-        foreach (var format in new[] { "dd/MM/yyyy", "d/M/yyyy", "yyyy-MM-dd", "MM/yyyy", "M/yyyy" })
-            if (DateOnly.TryParseExact(value.Trim(), format, CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
-                return format.Contains("M/yyyy", StringComparison.Ordinal) ? new DateOnly(date.Year, date.Month, 1) : date;
-        if (double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var serial) && serial is > 1 and < 100000)
-            return DateOnly.FromDateTime(DateTime.FromOADate(serial));
-        return null;
-    }
-
-    private static bool IsPaid(string? value)
-    {
-        var normalized = SpreadsheetTextNormalizer.Normalize(value);
-        return normalized is "p" or "pago" or "paga" or "quitado" or "liquidado";
-    }
-
-    private sealed record StoredRowPayload(
-        Dictionary<string, string?>? Values = null,
-        IReadOnlyList<RawCell>? Cells = null);
-
-    private sealed record MapOutcome(int Created, int Reused, int Rejected);
 
     private async Task DemandAsync(CancellationToken cancellationToken)
     {
