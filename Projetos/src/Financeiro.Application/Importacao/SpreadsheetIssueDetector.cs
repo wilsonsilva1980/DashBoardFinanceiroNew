@@ -49,19 +49,39 @@ public static class SpreadsheetIssueDetector
         return issues;
     }
 
-    public static IReadOnlyList<SpreadsheetIssue> DetectDuplicates(IEnumerable<ParsedSpreadsheetRow> rows)
+    /// <summary>One issue per duplicate group, for batch statistics.</summary>
+    public static IReadOnlyList<SpreadsheetIssue> DetectDuplicates(IEnumerable<ParsedSpreadsheetRow> rows) =>
+        DuplicateGroups(rows).Select(DuplicateIssue).ToArray();
+
+    /// <summary>
+    /// The duplicate issue of each row that belongs to a duplicate group, keyed by row instance,
+    /// so a row only carries the issue of its own group.
+    /// </summary>
+    public static IReadOnlyDictionary<ParsedSpreadsheetRow, SpreadsheetIssue> DetectDuplicatesByRow(
+        IEnumerable<ParsedSpreadsheetRow> rows)
     {
-        var groups = rows
+        var result = new Dictionary<ParsedSpreadsheetRow, SpreadsheetIssue>(ReferenceEqualityComparer.Instance);
+        foreach (var group in DuplicateGroups(rows))
+        {
+            var issue = DuplicateIssue(group);
+            foreach (var row in group)
+                result[row] = issue;
+        }
+
+        return result;
+    }
+
+    private static IEnumerable<IGrouping<string, ParsedSpreadsheetRow>> DuplicateGroups(IEnumerable<ParsedSpreadsheetRow> rows)
+    {
+        ArgumentNullException.ThrowIfNull(rows);
+        return rows
             .Where(row => row.Classification == ImportRecordClass.Record)
             .GroupBy(row => BuildOccurrenceKey(row), StringComparer.Ordinal)
             .Where(group => group.Key.Length > 0 && group.Skip(1).Any());
-        return groups
-            .Select(group => new SpreadsheetIssue(
-                "registro_duplicado",
-                $"A ocorrência aparece {group.Count()} vezes na origem.",
-                ImportIssueSeverity.Warning))
-            .ToArray();
     }
+
+    private static SpreadsheetIssue DuplicateIssue(IGrouping<string, ParsedSpreadsheetRow> group) =>
+        new("registro_duplicado", $"A ocorrência aparece {group.Count()} vezes na origem.", ImportIssueSeverity.Warning);
 
     private static string BuildOccurrenceKey(ParsedSpreadsheetRow row)
     {

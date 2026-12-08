@@ -156,7 +156,11 @@ public sealed class ImportService(
             var parsedRows = sheets.SelectMany(SpreadsheetRowAnalyzer.Analyze).ToArray();
             var issues = parsedRows.SelectMany(SpreadsheetIssueDetector.Detect).ToArray();
             var duplicateIssues = SpreadsheetIssueDetector.DetectDuplicates(parsedRows);
+            var duplicateIssueByRow = SpreadsheetIssueDetector.DetectDuplicatesByRow(parsedRows);
             issues = issues.Concat(duplicateIssues).Take(options.MaxIssues).ToArray();
+            var rawRows = sheets
+                .SelectMany(sheet => sheet.Rows.Select(row => (Key: (sheet.Name, row.RowNumber), Row: row)))
+                .ToDictionary(entry => entry.Key, entry => entry.Row);
 
             var spaceCurrency = await mapper.SpaceCurrencyAsync(cancellationToken);
             var sourceRecords = new List<ImportSourceRecord>();
@@ -164,13 +168,10 @@ public sealed class ImportService(
             var annotations = new List<ImportAnnotation>();
             foreach (var parsed in parsedRows)
             {
-                var row = sheets.Single(sheet => sheet.Name == parsed.SheetName).Rows
-                    .SingleOrDefault(candidate => candidate.RowNumber == parsed.RowNumber);
-                if (row is null) continue;
+                if (!rawRows.TryGetValue((parsed.SheetName, parsed.RowNumber), out var row)) continue;
                 var rowIssues = SpreadsheetIssueDetector.Detect(parsed).ToList();
-                if (parsed.OccurrenceKey.Length > 0 &&
-                    duplicateIssues.Any(issue => issue.Message.Contains("ocorrência", StringComparison.OrdinalIgnoreCase)))
-                    rowIssues.AddRange(duplicateIssues);
+                if (duplicateIssueByRow.TryGetValue(parsed, out var duplicateIssue))
+                    rowIssues.Add(duplicateIssue);
                 if (parsed.Classification == ImportRecordClass.Record)
                     rowIssues.AddRange(ApplyIssues(parsed.SourceType, parsed.SheetName,
                         parsed.OriginalValues ?? parsed.Values, parsed.DerivedValues, spaceCurrency, rowIssues));
