@@ -157,7 +157,7 @@ public sealed class ImportService(
             var issues = parsedRows.SelectMany(SpreadsheetIssueDetector.Detect).ToArray();
             var duplicateIssues = SpreadsheetIssueDetector.DetectDuplicates(parsedRows);
             var duplicateIssueByRow = SpreadsheetIssueDetector.DetectDuplicatesByRow(parsedRows);
-            issues = issues.Concat(duplicateIssues).Take(options.MaxIssues).ToArray();
+            var hasDetectedIssues = issues.Length > 0 || duplicateIssues.Count > 0;
             var rawRows = sheets
                 .SelectMany(sheet => sheet.Rows.Select(row => (Key: (sheet.Name, row.RowNumber), Row: row)))
                 .ToDictionary(entry => entry.Key, entry => entry.Row);
@@ -227,14 +227,15 @@ public sealed class ImportService(
                     });
             }
 
-            batch.State = issues.Length == 0 ? ImportState.Analyzed : ImportState.AwaitingReview;
+            batch.State = hasDetectedIssues ? ImportState.AwaitingReview : ImportState.Analyzed;
+            var summary = ImportAnalysisSummary.From(sourceRecords);
             batch.StatisticsJson = JsonSerializer.Serialize(new
             {
-                totalRows = parsedRows.Length,
-                eligibleRows = parsedRows.Count(x => x.Classification == ImportRecordClass.Record),
-                errors = issues.Count(x => x.Severity == ImportIssueSeverity.Error),
-                warnings = issues.Count(x => x.Severity == ImportIssueSeverity.Warning),
-                info = issues.Count(x => x.Severity == ImportIssueSeverity.Info)
+                totalRows = summary.TotalRows,
+                eligibleRows = summary.EligibleRows,
+                errors = summary.ErrorRows,
+                warnings = summary.WarningRows,
+                info = summary.InfoRows
             });
             db.ImportSourceRecords.AddRange(sourceRecords);
             db.ImportIssues.AddRange(sourceIssues);
@@ -245,20 +246,13 @@ public sealed class ImportService(
             // Counts only: no file name, cell values or row content in the audit trail.
             auditWriter.Record("importacao.analisada", "ImportBatch", batch.Id, new
             {
-                totalRows = parsedRows.Length,
-                eligibleRows = parsedRows.Count(x => x.Classification == ImportRecordClass.Record),
-                errors = issues.Count(x => x.Severity == ImportIssueSeverity.Error),
+                totalRows = summary.TotalRows,
+                eligibleRows = summary.EligibleRows,
+                errors = summary.ErrorRows,
                 state = batch.State.ToString()
             });
             await db.SaveChangesAsync(cancellationToken);
-            return new(
-                batch.Id,
-                batch.State,
-                parsedRows.Length,
-                parsedRows.Count(x => x.Classification == ImportRecordClass.Record),
-                issues.Count(x => x.Severity == ImportIssueSeverity.Error),
-                issues.Count(x => x.Severity == ImportIssueSeverity.Warning),
-                issues.Count(x => x.Severity == ImportIssueSeverity.Info));
+            return summary.ToResult(batch.Id, batch.State);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -750,16 +744,8 @@ public sealed class ImportService(
 
     private async Task<ImportAnalysisResult> ResultAsync(Guid batchId, ImportState state, CancellationToken cancellationToken)
     {
-        var batch = await db.ImportBatches.AsNoTracking().SingleAsync(x => x.Id == batchId, cancellationToken);
         var records = await db.ImportSourceRecords.AsNoTracking().Where(x => x.ImportBatchId == batchId).ToArrayAsync(cancellationToken);
-        return new(
-            batch.Id,
-            state,
-            records.Length,
-            records.Count(x => x.Classification == ImportRecordClass.Record),
-            records.Count(x => x.Severity == ImportIssueSeverity.Error),
-            records.Count(x => x.Severity == ImportIssueSeverity.Warning),
-            records.Count(x => x.Severity == ImportIssueSeverity.Info));
+        return ImportAnalysisSummary.From(records).ToResult(batchId, state);
     }
 
     private async Task<ImportRowEntry> ToEntryAsync(
